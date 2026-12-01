@@ -1,0 +1,94 @@
+"""Centralized configuration for SalesMate AI."""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
+
+_KEY_PATTERN = re.compile(r"sk-ant-[A-Za-z0-9_-]+")
+
+
+class SecretRedactingFilter(logging.Filter):
+    """Ensure Anthropic API keys never appear in application logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = _KEY_PATTERN.sub("sk-ant-***REDACTED***", record.msg)
+        if record.args:
+            record.args = tuple(
+                _KEY_PATTERN.sub("sk-ant-***REDACTED***", arg)
+                if isinstance(arg, str)
+                else arg
+                for arg in record.args
+            )
+        return True
+
+
+def configure_logging(level_name: str = "INFO") -> logging.Logger:
+    level = getattr(logging, level_name.upper(), logging.INFO)
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    )
+    logger = logging.getLogger("salesmate")
+    logger.addFilter(SecretRedactingFilter())
+    return logger
+
+
+def _safe_int(env_name: str, default: int, minimum: int, maximum: int) -> int:
+    raw = os.getenv(env_name, str(default)).strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return max(minimum, min(maximum, value))
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Application settings loaded from environment variables."""
+
+    anthropic_api_key: str
+    claude_model: str
+    max_tokens: int
+    max_history_messages: int
+    request_max_chars: int
+    max_tool_rounds: int
+    log_level: str
+    base_dir: Path
+    data_dir: Path
+    evaluations_dir: Path
+
+    @property
+    def has_api_key(self) -> bool:
+        key = self.anthropic_api_key
+        return bool(key) and key != "your_anthropic_api_key_here"
+
+
+def get_settings() -> Settings:
+    load_dotenv(BASE_DIR / ".env", override=False)
+    return Settings(
+        anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
+        claude_model=os.getenv("CLAUDE_MODEL", "claude-sonnet-4-20250514").strip()
+        or "claude-sonnet-4-20250514",
+        max_tokens=_safe_int("MAX_TOKENS", 1024, 128, 4096),
+        max_history_messages=_safe_int("MAX_HISTORY_MESSAGES", 16, 4, 40),
+        request_max_chars=_safe_int("REQUEST_MAX_CHARS", 2000, 100, 10000),
+        max_tool_rounds=5,
+        log_level=os.getenv("LOG_LEVEL", "INFO").strip(),
+        base_dir=BASE_DIR,
+        data_dir=BASE_DIR / "data",
+        evaluations_dir=BASE_DIR / "evaluations",
+    )
+
+
+settings = get_settings()
+logger = configure_logging(settings.log_level)

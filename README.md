@@ -1,0 +1,176 @@
+# SalesMate AI — Intelligent Conversational Sales & Customer Support Agent
+
+SalesMate AI is a full-stack conversational AI agent built with **FastAPI**, the **Anthropic Python SDK (Claude)**, **Pydantic**, and a vanilla **HTML/CSS/JavaScript** SaaS dashboard. It demonstrates structured prompt engineering, multi-round LLM tool calling, session memory, deterministic intent classification, prompt evaluation, and safe local ticket persistence.
+
+---
+
+## Problem Statement
+Customer support teams frequently face repetitive product questions, order-tracking lookups, delayed-delivery complaints, and inconsistent manual triage. Basic single-line LLM prompts often hallucinate product prices or order statuses, skip clarifying questions, or leak internal instructions under prompt injection.
+
+## Solution
+SalesMate AI pairs a structured XML system prompt with real Python backend tools executed through Claude's native tool-use loop:
+- Grounds every product spec, stock count, and order ETA in verified JSON tool outputs.
+- Logs support tickets and escalations directly to local JSON storage (`data/tickets.json`).
+- Retains bounded per-session conversation history and detects customer intent deterministically without extra LLM calls.
+- Includes a **Prompt Testing Lab** to compare a minimal Basic prompt against the production Improved prompt on identical test scenarios.
+
+---
+
+## Features
+- **Conversational AI Chat (`POST /chat`)**: Real Anthropic Claude API integration with multi-round tool execution, token tracking, and graceful error handling (missing API key, auth failures, rate limits, connection errors).
+- **4 Validated Python Tools**:
+  1. `get_product_details(product_name)` — catalog search by name, ID, or keyword.
+  2. `check_order_status(order_id)` — order tracking, carrier, ETA, and refund notes.
+  3. `create_support_ticket(customer_name, issue_description, priority)` — creates & persists tickets with automatic escalation flagging for `high`/`urgent` priority.
+  4. `collect_customer_details(name, email, phone, requirement)` — validates email/phone and records customer leads.
+- **Session Memory & Intent Detection**: Maintains bounded session context (`MAX_HISTORY_MESSAGES`) and classifies 7 intents (`Product inquiry`, `Product recommendation`, `Order tracking`, `Complaint`, `Refund inquiry`, `General support`, `Human assistance`) deterministically.
+- **6-Page SaaS Dashboard**: Overview, AI Chat (with live Agent Execution Inspector), Customer Insights, Support Tickets, Prompt Testing Lab, and Analytics.
+- **Prompt Engineering Lab & 20 Test Scenarios**: Side-by-side comparison of Basic vs. Improved prompts with deterministic structural audits and live Claude evaluation support.
+- **Security Controls**: `.env` credential isolation, `.gitignore` rules, API key redaction filter in logs, Pydantic input validation, 32KB payload limit, and safe mock datasets only.
+
+---
+
+## Tech Stack
+- **Backend**: Python 3.11+, FastAPI, Uvicorn, Pydantic v2, Anthropic Python SDK, `python-dotenv`
+- **Frontend**: Semantic HTML5, CSS3, Vanilla JavaScript (served statically by FastAPI)
+- **Data**: Safe JSON mock datasets (`data/products.json`, `data/orders.json`, `data/tickets.json`)
+- **Testing & Evaluation**: `pytest`, `httpx`, custom evaluation runner (`evaluations/evaluate.py`)
+
+---
+
+## Architecture Diagram
+
+```text
++-----------------------+        HTTP/JSON        +---------------------------+
+|   Frontend Dashboard  | <---------------------> |   FastAPI Backend         |
+|  (HTML / CSS / JS)    |                         |   (backend/main.py)       |
+| - Overview & Insights |                         +-------------+-------------+
+| - AI Chat + Inspector |                                       |
+| - Tickets & Analytics |                                       v
+| - Prompt Testing Lab  |                         +---------------------------+
++-----------------------+                         |   SalesMateAgent          |
+                                                  |   (backend/agent.py)      |
+                                                  | - Session Memory          |
+                                                  | - Intent Detection        |
+                                                  | - Multi-round Tool Loop   |
+                                                  +------+-------------+------+
+                                                         |             |
+                                    Anthropic SDK        |             | Validated Dispatch
+                                    (messages.create)    v             v
+                                                  +-----------+  +------------+
+                                                  | Claude API|  | Python     |
+                                                  | (System   |  | Tools      |
+                                                  |  Prompts) |  | (tools.py) |
+                                                  +-----------+  +-----+------+
+                                                                       |
+                                                                       v
+                                                                 +------------+
+                                                                 | JSON Store |
+                                                                 | (data/*.json)
+                                                                 +------------+
+```
+
+---
+
+## Claude API Integration & Prompt Engineering Approach
+- **Model Configuration**: Centralized in `backend/config.py` (`CLAUDE_MODEL`, `MAX_TOKENS`, `MAX_HISTORY_MESSAGES`, `REQUEST_MAX_CHARS`).
+- **Basic vs. Improved Prompt (`backend/prompts.py`)**:
+  - **Basic Prompt**: Minimal 24-word instruction (`1/8` structural audit criteria).
+  - **Improved Prompt**: Structured XML sections (`<role>`, `<context>`, `<objectives>`, `<constraints>`, `<examples>`, `<output_format>`) scoring `8/8` on structural criteria, including anti-hallucination rules, missing-argument clarification, escalation policy, and prompt-injection defense.
+
+### Tool Calling Workflow
+1. User sends a message to `POST /chat` with an optional `session_id`.
+2. `SalesMateAgent` loads trimmed session history and sends the conversation + `TOOLS_SCHEMA` to Claude.
+3. If Claude returns `tool_use` blocks, `backend/tools.py` validates arguments, runs the real Python function against `DatabaseManager`, records timing and success metadata, and returns `tool_result` JSON to Claude (up to `max_tool_rounds = 5`).
+4. Claude generates a grounded final response; `SalesMateAgent` detects intent, updates session history and analytics, and returns `ChatResponse`.
+
+---
+
+## Installation & Setup
+
+### Windows (PowerShell / Command Prompt)
+```bat
+git clone <your-repo-url>
+cd salemate-AI
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env
+```
+
+### macOS / Linux
+```bash
+git clone <your-repo-url>
+cd salemate-AI
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+### Environment Configuration (`.env`)
+Edit `.env` and add your Anthropic API key:
+```ini
+ANTHROPIC_API_KEY=sk-ant-your-real-key-here
+CLAUDE_MODEL=claude-sonnet-4-20250514
+MAX_TOKENS=1024
+MAX_HISTORY_MESSAGES=16
+REQUEST_MAX_CHARS=2000
+LOG_LEVEL=INFO
+```
+> **Security Note**: Never commit `.env` or share your `ANTHROPIC_API_KEY`. `.gitignore` excludes `.env` and `.venv/`.
+
+---
+
+## Run Instructions
+From the project root (`salemate-AI/`):
+```bash
+uvicorn backend.main:app --reload
+```
+Then open **http://127.0.0.1:8000** in your browser. FastAPI serves both the API (`/health`, `/chat`, `/api/*`) and the dashboard UI (`/`).
+
+---
+
+## Testing & Evaluation Instructions
+
+### 1. Deterministic Unit & Integration Tests (0 LLM API Tokens)
+```bash
+pytest -v
+```
+This runs `tests/test_tools.py` and `tests/test_agent.py` (using a mocked Claude client for agent loop, multi-tool execution, session memory, rate-limit errors, and FastAPI endpoints).
+
+### 2. Offline Prompt Structural Audit (0 LLM API Tokens)
+```bash
+python evaluations/evaluate.py
+```
+
+### 3. Live Claude Prompt Comparison (Requires `ANTHROPIC_API_KEY`)
+```bash
+python evaluations/evaluate.py --live
+```
+Runs the first 5 core scenarios from `evaluations/test_cases.json` against both Basic and Improved prompts (or pass `--all` for all non-unit scenarios) and saves the report to `evaluations/last_run.json`.
+
+---
+
+## Actual Verified Test & Audit Results
+Executed on local workspace environment (Python 3.14.5):
+- `pytest -v`: **14 passed, 1 skipped** (`test_live_claude_api_smoke` skipped cleanly because `ANTHROPIC_API_KEY` was not configured in the environment).
+- `python evaluations/evaluate.py`:
+  - Loaded **20 evaluation test scenarios** (`TC-01` through `TC-20`).
+  - Basic Prompt structural audit: **1/8 checks passed** (24 words).
+  - Improved Structured Prompt structural audit: **8/8 checks passed** (461 words).
+- *Note*: Live Claude API comparison scores are intentionally not fabricated; run `python evaluations/evaluate.py --live` with a valid API key to record live model scores.
+
+---
+
+## Screenshots
+Add screenshots of your running dashboard to `screenshots/` after configuring `.env` and starting Uvicorn:
+- `screenshots/overview.png` — Dashboard Overview & Mock Catalog
+- `screenshots/chat-inspector.png` — AI Chat with Live Tool Execution Inspector
+- `screenshots/prompt-lab.png` — Prompt Engineering Comparison Lab
+
+---
+
+## Limitations & Future Improvements
+- **Limitations**: Uses local JSON files and in-memory session/analytics storage (not suitable for multi-worker horizontal scaling without a shared database); live LLM responses require an active Anthropic API key.
+- **Future Improvements**: SQLite/PostgreSQL persistence for sessions and analytics, streaming SSE responses for `/chat`, automated CI workflow running `pytest` on pull requests, and user authentication for admin ticket actions.

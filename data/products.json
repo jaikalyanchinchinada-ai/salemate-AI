@@ -1,0 +1,115 @@
+[
+  {
+    "id": "PROD-101",
+    "name": "AuraPro Wireless Headphones",
+    "category": "Audio",
+    "price": 199.99,
+    "currency": "USD",
+    "in_stock": true,
+    "stock_count": 42,
+    "rating": 4.8,
+    "warranty": "2 years",
+    "description": "Active noise-cancelling over-ear wireless headphones with 40-hour battery life and multipoint Bluetooth 5.3.",
+    "specs": {
+      "battery_hours": 40,
+      "connectivity": "Bluetooth 5.3 / USB-C",
+      "noise_cancellation": "Hybrid ANC (-42dB)",
+      "weight_grams": 250
+    },
+    "best_for": ["remote work", "travel", "music", "focus"]
+  },
+  {
+    "id": "PROD-102",
+    "name": "NovaBook Air 14 Laptop",
+    "category": "Laptops",
+    "price": 1099.00,
+    "currency": "USD",
+    "in_stock": true,
+    "stock_count": 15,
+    "rating": 4.7,
+    "warranty": "1 year",
+    "description": "Ultra-thin 14-inch productivity laptop with 16GB RAM, 512GB NVMe SSD, and 15-hour battery life.",
+    "specs": {
+      "processor": "Octa-core X2",
+      "ram": "16GB LPDDR5",
+      "storage": "512GB NVMe SSD",
+      "display": "14-inch 2.5K IPS"
+    },
+    "best_for": ["students", "coding", "business", "portability"]
+  },
+  {
+    "id": "PROD-103",
+    "name": "PulseFit Smart Watch S3",
+    "category": "Wearables",
+    "price": 249.50,
+    "currency": "USD",
+    "in_stock": true,
+    "stock_count": 28,
+    "rating": 4.6,
+    "warranty": "1 year",
+    "description": "AMOLED fitness and health smartwatch with GPS, heart-rate monitoring, sleep tracking, and 10-day battery.",
+    "specs": {
+      "water_resistance": "5 ATM",
+      "battery_days": 10,
+      "gps": "Dual-band GPS",
+      "compatibility": "iOS & Android"
+    },
+    "best_for": ["fitness", "running", "health tracking"]
+  },
+  {
+    "id": "PROD-104",
+    "name": "ErgoClick Mechanical Keyboard",
+    "category": "Accessories",
+    "price": 129.00,
+    "currency": "USD",
+    "in_stock": false,
+    "stock_count": 0,
+    "rating": 4.9,
+    "warranty": "2 years",
+    "description": "Compact 75% hot-swappable wireless mechanical keyboard with tactile silent switches and aluminum frame.",
+    "specs": {
+      "layout": "75% ANSI",
+      "switches": "Silent Tactile",
+      "connectivity": "2.4GHz / Bluetooth / USB-C",
+      "backlight": "White LED"
+    },
+    "best_for": ["coding", "typing", "office"]
+  },
+  {
+    "id": "PROD-105",
+    "name": "ClearView 4K Webcam Pro",
+    "category": "Accessories",
+    "price": 89.99,
+    "currency": "USD",
+    "in_stock": true,
+    "stock_count": 64,
+    "rating": 4.5,
+    "warranty": "1 year",
+    "description": "4K UHD streaming and conferencing webcam with dual noise-reducing microphones and auto low-light correction.",
+    "specs": {
+      "resolution": "4K @ 30fps / 1080p @ 60fps",
+      "field_of_view": "90 degrees",
+      "privacy_shutter": "Built-in magnetic cover",
+      "mount": "Universal clip & tripod thread"
+    },
+    "best_for": ["video calls", "streaming", "remote work"]
+  },
+  {
+    "id": "PROD-106",
+    "name": "VoltCharge 65W GaN Hub",
+    "category": "Accessories",
+    "price": 54.00,
+    "currency": "USD",
+    "in_stock": true,
+    "stock_count": 110,
+    "rating": 4.8,
+    "warranty": "18 months",
+    "description": "Compact 3-port 65W GaN fast charger capable of charging a laptop, tablet, and phone simultaneously.",
+    "specs": {
+      "ports": "2x USB-C PD, 1x USB-A",
+      "max_output": "65W",
+      "safety": "Over-voltage & thermal protection"
+    },
+    "best_for": ["travel", "charging", "laptops", "phones"]
+  }
+]

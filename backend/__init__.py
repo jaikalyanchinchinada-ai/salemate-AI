@@ -1,0 +1,1 @@
+"""SalesMate AI backend package."""
