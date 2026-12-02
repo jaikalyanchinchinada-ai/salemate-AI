@@ -92,13 +92,14 @@ async function loadHealthAndOverview() {
     ]);
 
     apiKeyConfigured = Boolean(health.api_key_configured);
+    const providerLabel = health.provider === "gemini" ? "Gemini" : "Claude";
     dot.className = apiKeyConfigured ? "status-indicator ok" : "status-indicator";
-    statusText.textContent = apiKeyConfigured ? "Claude API Connected" : "API Key Missing";
-    modelMeta.textContent = `Model: ${health.model}`;
+    statusText.textContent = apiKeyConfigured ? `${providerLabel} API Connected` : "API Key Missing";
+    modelMeta.textContent = `Provider: ${providerLabel} | ${health.model}`;
 
     if (!apiKeyConfigured) {
       showBanner(
-        "ANTHROPIC_API_KEY is not configured in .env. Deterministic datasets, tickets, and structural prompt audits work; add your key in .env to run live Claude chats.",
+        "No LLM API key is configured in .env. Deterministic datasets, tickets, and structural prompt audits work; add GEMINI_API_KEY (free) or ANTHROPIC_API_KEY in .env to run live AI chats.",
         "warn"
       );
     } else {
@@ -388,7 +389,7 @@ async function runLabComparison(mode) {
   const selectedIds = Array.from(select.selectedOptions).map((opt) => opt.value);
   const customInput = document.getElementById("lab-custom-input").value.trim() || null;
 
-  statusEl.textContent = mode === "live_claude" ? "Running live Claude prompt comparison..." : "Running deterministic audit...";
+  statusEl.textContent = mode === "live_claude" ? "Running live AI prompt comparison..." : "Running deterministic audit...";
 
   try {
     const report = await apiFetch("/api/prompts/compare", {

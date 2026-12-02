@@ -261,11 +261,130 @@ def test_fastapi_endpoints_integration() -> None:
     assert oversized.status_code == 422
 
 
+class FakeHTTPResponse:
+    def __init__(self, status_code: int, payload: dict[str, Any]) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+class FakeGeminiHTTPClient:
+    """Scripted mock for httpx.Client posting to Gemini REST generateContent."""
+
+    def __init__(self, responses: list[Any]) -> None:
+        self._responses = list(responses)
+        self.calls: list[dict[str, Any]] = []
+
+    def post(self, url: str, headers: dict[str, str], json: dict[str, Any]) -> FakeHTTPResponse:
+        self.calls.append({"url": url, "headers": headers, "json": json})
+        nxt = self._responses.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+
+def test_gemini_multi_round_tool_calling_and_errors(isolated_db: DatabaseManager) -> None:
+    gemini_settings = Settings(
+        anthropic_api_key="",
+        claude_model=settings.claude_model,
+        max_tokens=settings.max_tokens,
+        max_history_messages=settings.max_history_messages,
+        request_max_chars=settings.request_max_chars,
+        max_tool_rounds=settings.max_tool_rounds,
+        log_level="INFO",
+        base_dir=settings.base_dir,
+        data_dir=isolated_db.data_dir,
+        evaluations_dir=settings.evaluations_dir,
+        llm_provider="auto",
+        gemini_api_key="AIzaFakeTestKey12345",
+        gemini_model="gemini-2.5-flash",
+    )
+    assert gemini_settings.active_provider == "gemini"
+    assert gemini_settings.active_model == "gemini-2.5-flash"
+    assert gemini_settings.has_api_key is True
+
+    round_1 = FakeHTTPResponse(
+        200,
+        {
+            "usageMetadata": {"promptTokenCount": 90, "candidatesTokenCount": 20},
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {
+                                "functionCall": {
+                                    "name": "check_order_status",
+                                    "args": {"order_id": "ORD-1002"},
+                                }
+                            }
+                        ],
+                    }
+                }
+            ],
+        },
+    )
+    round_2 = FakeHTTPResponse(
+        200,
+        {
+            "usageMetadata": {"promptTokenCount": 140, "candidatesTokenCount": 35},
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {
+                                "text": "Order ORD-1002 is Shipped via FedEx Priority (TRK-889455), ETA 2026-12-03."
+                            }
+                        ],
+                    }
+                }
+            ],
+        },
+    )
+
+    mock_http = FakeGeminiHTTPClient([round_1, round_2])
+    gem_agent = SalesMateAgent(
+        db=isolated_db,
+        app_settings=gemini_settings,
+        gemini_http_client=mock_http,
+    )
+    res = gem_agent.chat("Where is ORD-1002?", session_id="gem-sess-1")
+    assert res.provider == "gemini"
+    assert res.model == "gemini-2.5-flash"
+    assert res.detected_intent == "Order tracking"
+    assert len(res.tools_used) == 1
+    assert res.tools_used[0].tool_name == "check_order_status"
+    assert res.tools_used[0].success is True
+    assert "TRK-889455" in res.reply
+    assert res.usage == {"input_tokens": 230, "output_tokens": 55}
+
+    # Verify x-goog-api-key header was used (not exposed in URL query string)
+    assert "key=" not in mock_http.calls[0]["url"]
+    assert mock_http.calls[0]["headers"]["x-goog-api-key"] == "AIzaFakeTestKey12345"
+
+    # Rate limit and auth error handling
+    err_client = FakeGeminiHTTPClient(
+        [
+            FakeHTTPResponse(429, {"error": {"message": "Quota exceeded"}}),
+            FakeHTTPResponse(403, {"error": {"message": "API key invalid"}}),
+        ]
+    )
+    err_agent = SalesMateAgent(db=isolated_db, app_settings=gemini_settings, gemini_http_client=err_client)
+    rate_res = err_agent.chat("Hello")
+    assert rate_res.error == "RATE_LIMIT_ERROR"
+    auth_res = err_agent.chat("Hello")
+    assert auth_res.error == "AUTHENTICATION_ERROR"
+    assert "AIza" not in auth_res.reply
+
+
 @pytest.mark.skipif(
-    not os.getenv("ANTHROPIC_API_KEY") or os.getenv("ANTHROPIC_API_KEY") == "your_anthropic_api_key_here",
-    reason="Live Claude API test skipped because ANTHROPIC_API_KEY is not set.",
+    not settings.has_api_key,
+    reason="Live LLM API test skipped because neither ANTHROPIC_API_KEY nor GEMINI_API_KEY is set.",
 )
-def test_live_claude_api_smoke(isolated_db: DatabaseManager) -> None:
+def test_live_llm_api_smoke(isolated_db: DatabaseManager) -> None:
     live_agent = SalesMateAgent(db=isolated_db, app_settings=settings)
     res = live_agent.chat("What is the status of order ORD-1002?", session_id="live-smoke")
     assert res.error is None

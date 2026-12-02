@@ -203,8 +203,9 @@ def run_live_comparison(
 
     return {
         "mode": "live_claude",
+        "provider": cfg.active_provider,
         "executed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "model": cfg.claude_model,
+        "model": cfg.active_model,
         "max_tokens": cfg.max_tokens,
         "cases_evaluated": len(results),
         "methodology": (
@@ -225,8 +226,8 @@ def main() -> None:
         print(f"  - {entry['name']}: {audit['score']}/{audit['max_score']} checks passed ({audit['word_count']} words)")
 
     if not settings.has_api_key:
-        print("\nANTHROPIC_API_KEY is not configured. Skipping live Claude API prompt comparison.")
-        print("To run live prompt comparison on the first 5 core cases, set ANTHROPIC_API_KEY in .env and re-run:")
+        print("\nNo API key configured (GEMINI_API_KEY or ANTHROPIC_API_KEY). Skipping live prompt comparison.")
+        print("To run live prompt comparison on the first 5 core cases, set GEMINI_API_KEY or ANTHROPIC_API_KEY in .env and re-run:")
         print("  python evaluations/evaluate.py --live")
         return
 
@@ -234,7 +235,7 @@ def main() -> None:
         subset = cases[:5] if "--all" not in sys.argv else [
             c for c in cases if c.get("category") != "deterministic_unit"
         ]
-        print(f"\nRunning live Claude prompt comparison on {len(subset)} test cases using {settings.claude_model}...")
+        print(f"\nRunning live {settings.active_provider} prompt comparison on {len(subset)} test cases using {settings.active_model}...")
         report = run_live_comparison(subset)
         out_path = settings.evaluations_dir / "last_run.json"
         out_path.write_text(json.dumps(report, indent=2), encoding="utf-8")

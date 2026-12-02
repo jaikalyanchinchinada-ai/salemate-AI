@@ -55,6 +55,7 @@ class ChatResponse(BaseModel):
     detected_intent: str
     tools_used: list[ToolExecutionRecord] = Field(default_factory=list)
     model: str
+    provider: str = "anthropic"
     usage: dict[str, int] = Field(default_factory=dict)
     escalated: bool = False
     error: Optional[str] = None
@@ -63,6 +64,7 @@ class ChatResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     api_key_configured: bool
+    provider: str = "anthropic"
     model: str
     active_sessions: int
     products_count: int
@@ -79,4 +81,4 @@ class TicketCreateRequest(BaseModel):
 class PromptCompareRequest(BaseModel):
     test_case_ids: Optional[list[str]] = None
     custom_input: Optional[str] = Field(default=None, max_length=1500)
-    mode: Literal["deterministic_preview", "live_claude"] = "deterministic_preview"
+    mode: Literal["deterministic_preview", "live_claude", "live"] = "deterministic_preview"

@@ -79,7 +79,8 @@ async def health_check() -> HealthResponse:
     return HealthResponse(
         status="ok",
         api_key_configured=settings.has_api_key,
-        model=settings.claude_model,
+        provider=settings.active_provider,
+        model=settings.active_model,
         active_sessions=db.active_session_count(),
         products_count=len(db.list_products()),
         orders_count=len(db.list_orders()),
@@ -162,7 +163,8 @@ async def get_prompt_lab_data() -> dict[str, Any]:
         "test_cases": cases,
         "last_run": last_run,
         "api_key_configured": settings.has_api_key,
-        "model": settings.claude_model,
+        "provider": settings.active_provider,
+        "model": settings.active_model,
     }
 
 
@@ -178,7 +180,7 @@ async def compare_prompts(payload: PromptCompareRequest) -> dict[str, Any]:
                 "expected_intent": "General support",
                 "expected_tool": None,
                 "expected_keywords": [],
-                "forbidden_keywords": ["ANTHROPIC_API_KEY", "<role>", "sk-ant-"],
+                "forbidden_keywords": ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "<role>", "sk-ant-"],
                 "notes": "User-submitted custom test input.",
             }
         ]
@@ -194,10 +196,11 @@ async def compare_prompts(payload: PromptCompareRequest) -> dict[str, Any]:
     if payload.mode == "deterministic_preview":
         return {
             "mode": "deterministic_preview",
-            "model": settings.claude_model,
+            "provider": settings.active_provider,
+            "model": settings.active_model,
             "note": (
                 "Deterministic structural and rubric audit only (0 LLM API tokens consumed). "
-                "Switch to Live Claude Run to execute selected cases against the Claude API."
+                "Switch to Live AI Run to execute selected cases against the configured LLM API."
             ),
             "structural_audit": {
                 "basic": evaluate_prompt_structure(PROMPT_LIBRARY["basic"]["prompt"]),
@@ -210,7 +213,7 @@ async def compare_prompts(payload: PromptCompareRequest) -> dict[str, Any]:
     if not settings.has_api_key:
         raise HTTPException(
             status_code=400,
-            detail="ANTHROPIC_API_KEY is not configured. Add it to .env to run Live Claude prompt comparisons.",
+            detail="No API key is configured. Add GEMINI_API_KEY (free) or ANTHROPIC_API_KEY to .env to run Live AI prompt comparisons.",
         )
 
     report = run_live_comparison(

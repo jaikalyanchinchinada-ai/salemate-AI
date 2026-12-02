@@ -109,16 +109,24 @@ cp .env.example .env
 ```
 
 ### Environment Configuration (`.env`)
-Edit `.env` and add your Anthropic API key:
+Edit `.env` and add **either** a free Google Gemini API key (recommended for free live testing) or an Anthropic Claude API key:
 ```ini
-ANTHROPIC_API_KEY=sk-ant-your-real-key-here
+LLM_PROVIDER=auto
+
+# Option A: Free Google Gemini API key (https://aistudio.google.com/apikey)
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-2.5-flash
+
+# Option B: Anthropic Claude API key (https://console.anthropic.com/)
+ANTHROPIC_API_KEY=your_anthropic_api_key_here
 CLAUDE_MODEL=claude-sonnet-4-20250514
+
 MAX_TOKENS=1024
 MAX_HISTORY_MESSAGES=16
 REQUEST_MAX_CHARS=2000
 LOG_LEVEL=INFO
 ```
-> **Security Note**: Never commit `.env` or share your `ANTHROPIC_API_KEY`. `.gitignore` excludes `.env` and `.venv/`.
+> **Security Note**: Never commit `.env` or share your `GEMINI_API_KEY` / `ANTHROPIC_API_KEY`. `.gitignore` excludes `.env` and `.venv/`.
 
 ---
 
@@ -144,7 +152,7 @@ This runs `tests/test_tools.py` and `tests/test_agent.py` (using a mocked Claude
 python evaluations/evaluate.py
 ```
 
-### 3. Live Claude Prompt Comparison (Requires `ANTHROPIC_API_KEY`)
+### 3. Live AI Prompt Comparison (Requires `GEMINI_API_KEY` or `ANTHROPIC_API_KEY`)
 ```bash
 python evaluations/evaluate.py --live
 ```
@@ -154,7 +162,7 @@ Runs the first 5 core scenarios from `evaluations/test_cases.json` against both 
 
 ## Actual Verified Test & Audit Results
 Executed on local workspace environment (Python 3.14.5):
-- `pytest -v`: **14 passed, 1 skipped** (`test_live_claude_api_smoke` skipped cleanly because `ANTHROPIC_API_KEY` was not configured in the environment).
+- `pytest -v`: **15 passed, 1 skipped** (`test_live_llm_api_smoke` skipped cleanly because neither `GEMINI_API_KEY` nor `ANTHROPIC_API_KEY` was configured in `.env`).
 - `python evaluations/evaluate.py`:
   - Loaded **20 evaluation test scenarios** (`TC-01` through `TC-20`).
   - Basic Prompt structural audit: **1/8 checks passed** (24 words).

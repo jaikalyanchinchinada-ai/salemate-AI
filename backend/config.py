@@ -13,18 +13,18 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
-_KEY_PATTERN = re.compile(r"sk-ant-[A-Za-z0-9_-]+")
+_KEY_PATTERN = re.compile(r"(?:sk-ant-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+)")
 
 
 class SecretRedactingFilter(logging.Filter):
-    """Ensure Anthropic API keys never appear in application logs."""
+    """Ensure API keys never appear in application logs."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
-            record.msg = _KEY_PATTERN.sub("sk-ant-***REDACTED***", record.msg)
+            record.msg = _KEY_PATTERN.sub("***REDACTED_API_KEY***", record.msg)
         if record.args:
             record.args = tuple(
-                _KEY_PATTERN.sub("sk-ant-***REDACTED***", arg)
+                _KEY_PATTERN.sub("***REDACTED_API_KEY***", arg)
                 if isinstance(arg, str)
                 else arg
                 for arg in record.args
@@ -66,11 +66,49 @@ class Settings:
     base_dir: Path
     data_dir: Path
     evaluations_dir: Path
+    llm_provider: str = "auto"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+
+    @property
+    def has_anthropic_key(self) -> bool:
+        key = self.anthropic_api_key
+        return bool(key) and key not in {
+            "your_anthropic_api_key_here",
+            "sk-ant-your-real-key-here",
+        }
+
+    @property
+    def has_gemini_key(self) -> bool:
+        key = self.gemini_api_key
+        return bool(key) and key not in {
+            "your_gemini_api_key_here",
+        }
+
+    @property
+    def active_provider(self) -> str:
+        pref = self.llm_provider.lower().strip()
+        if pref == "gemini":
+            return "gemini"
+        if pref == "anthropic":
+            return "anthropic"
+        if self.has_anthropic_key:
+            return "anthropic"
+        if self.has_gemini_key:
+            return "gemini"
+        return "anthropic"
+
+    @property
+    def active_model(self) -> str:
+        if self.active_provider == "gemini":
+            return self.gemini_model
+        return self.claude_model
 
     @property
     def has_api_key(self) -> bool:
-        key = self.anthropic_api_key
-        return bool(key) and key != "your_anthropic_api_key_here"
+        if self.active_provider == "gemini":
+            return self.has_gemini_key
+        return self.has_anthropic_key
 
 
 def get_settings() -> Settings:
@@ -79,6 +117,10 @@ def get_settings() -> Settings:
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
         claude_model=os.getenv("CLAUDE_MODEL", "claude-sonnet-4-20250514").strip()
         or "claude-sonnet-4-20250514",
+        llm_provider=os.getenv("LLM_PROVIDER", "auto").strip() or "auto",
+        gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+        or "gemini-2.5-flash",
         max_tokens=_safe_int("MAX_TOKENS", 1024, 128, 4096),
         max_history_messages=_safe_int("MAX_HISTORY_MESSAGES", 16, 4, 40),
         request_max_chars=_safe_int("REQUEST_MAX_CHARS", 2000, 100, 10000),
