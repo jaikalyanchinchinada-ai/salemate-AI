@@ -26,7 +26,7 @@ SalesMate AI pairs a structured XML system prompt with real Python backend tools
 - **Session Memory & Intent Detection**: Maintains bounded session context (`MAX_HISTORY_MESSAGES`) and classifies 7 intents (`Product inquiry`, `Product recommendation`, `Order tracking`, `Complaint`, `Refund inquiry`, `General support`, `Human assistance`) deterministically.
 - **6-Page SaaS Dashboard**: Overview, AI Chat (with live Agent Execution Inspector), Customer Insights, Support Tickets, Prompt Testing Lab, and Analytics.
 - **Prompt Engineering Lab & 20 Test Scenarios**: Side-by-side comparison of Basic vs. Improved prompts with deterministic structural audits and live Claude evaluation support.
-- **Authentication & Security Controls**: Salted PBKDF2-SHA256 email/password authentication (`/api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`) with 8-hour bearer session tokens, a pre-seeded QA demo reviewer account (`demo.reviewer@gmail.com` / `SalesMate#2026`), `.env` credential isolation, `.gitignore` rules (`data/users.json`, `.env`), root-logger secret redaction filter, Pydantic validation, 32KB payload limit, and safe mock datasets only.
+- **Authentication & Gmail Verification**: Salted PBKDF2-SHA256 email/password authentication with real 6-digit SMTP email verification codes (`/api/auth/send-code`, `/api/auth/verify-code`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`), DNS domain validation, 8-hour bearer session tokens, a pre-seeded QA demo reviewer account (`demo.reviewer@gmail.com` / `SalesMate#2026`), `.env` credential isolation, `.gitignore` rules (`data/users.json`, `.env`), root-logger secret redaction filter, Pydantic validation, 32KB payload limit, and safe mock datasets only.
 
 ---
 
@@ -128,6 +128,12 @@ LOG_LEVEL=INFO
 AUTH_REQUIRED=true
 DEMO_USER_EMAIL=demo.reviewer@gmail.com
 DEMO_USER_PASSWORD=SalesMate#2026
+
+# Gmail SMTP for real 6-digit email verification codes (use a 16-char Google App Password)
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_USER=your_gmail_address@gmail.com
+SMTP_PASSWORD=your_16_char_gmail_app_password
 ```
 > **Security Note**: Never commit `.env` or share your `GEMINI_API_KEY` / `ANTHROPIC_API_KEY`. `.gitignore` excludes `.env` and `.venv/`.
 

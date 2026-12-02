@@ -262,32 +262,98 @@ def test_fastapi_endpoints_and_auth_integration(
     assert client.get("/api/products").status_code == 401
     assert client.post("/chat", json={"message": "hello"}).status_code == 401
 
-    # Validation edge cases on registration
+    # Direct unverified /register bypass is blocked
+    assert (
+        client.post(
+            "/api/auth/register",
+            json={"full_name": "Bypass", "email": "bypass@gmail.com", "password": "Password123"},
+        ).status_code
+        == 400
+    )
+
+    # Without SMTP configured, /send-code fails honestly with 503
+    no_smtp = client.post(
+        "/api/auth/send-code",
+        json={"full_name": "QA Tester", "email": "qa.tester@gmail.com", "password": "QaPassword#123"},
+    )
+    assert no_smtp.status_code == 503
+
+    # Configure mock SMTP settings & capture delivered 6-digit OTP
+    sent_codes: list[tuple[str, str]] = []
+    smtp_settings = Settings(
+        anthropic_api_key=settings.anthropic_api_key,
+        claude_model=settings.claude_model,
+        max_tokens=settings.max_tokens,
+        max_history_messages=settings.max_history_messages,
+        request_max_chars=settings.request_max_chars,
+        max_tool_rounds=settings.max_tool_rounds,
+        log_level="INFO",
+        base_dir=settings.base_dir,
+        data_dir=tmp_path,
+        evaluations_dir=settings.evaluations_dir,
+        smtp_user="sender@gmail.com",
+        smtp_password="abcd efgh ijkl mnop",
+    )
+    monkeypatch.setattr(main_mod, "settings", smtp_settings)
+    monkeypatch.setattr(main_mod, "verify_email_domain", lambda email: not email.endswith(".invalid"))
+    monkeypatch.setattr(
+        main_mod,
+        "send_verification_email",
+        lambda to_email, full_name, code: sent_codes.append((to_email, code)),
+    )
+
+    # Validation edge cases on /send-code
     bad_email = client.post(
-        "/api/auth/register",
+        "/api/auth/send-code",
         json={"full_name": "Test", "email": "invalid-email", "password": "Password123"},
     )
     assert bad_email.status_code == 422
 
+    bad_domain = client.post(
+        "/api/auth/send-code",
+        json={"full_name": "Test", "email": "test@nonexistent.invalid", "password": "Password123"},
+    )
+    assert bad_domain.status_code == 400
+
     weak_pwd = client.post(
-        "/api/auth/register",
+        "/api/auth/send-code",
         json={"full_name": "Test", "email": "qa.tester@gmail.com", "password": "short"},
     )
     assert weak_pwd.status_code == 422
 
-    # Register valid Gmail user & verify token
-    reg = client.post(
-        "/api/auth/register",
+    # Send 6-digit code to Gmail
+    send_res = client.post(
+        "/api/auth/send-code",
         json={"full_name": "QA Tester", "email": "qa.tester@gmail.com", "password": "QaPassword#123"},
+    )
+    assert send_res.status_code == 200
+    assert len(sent_codes) == 1
+    recipient, otp_code = sent_codes[0]
+    assert recipient == "qa.tester@gmail.com"
+    assert len(otp_code) == 6 and otp_code.isdigit()
+
+    # Wrong code fails cleanly
+    wrong_otp = "000000" if otp_code != "000000" else "999999"
+    bad_verify = client.post(
+        "/api/auth/verify-code",
+        json={"email": "qa.tester@gmail.com", "code": wrong_otp},
+    )
+    assert bad_verify.status_code == 400
+
+    # Correct 6-digit code verifies Gmail and issues bearer token
+    reg = client.post(
+        "/api/auth/verify-code",
+        json={"email": "qa.tester@gmail.com", "code": otp_code},
     )
     assert reg.status_code == 200
     reg_data = reg.json()
     assert reg_data["user"]["email"] == "qa.tester@gmail.com"
+    assert reg_data["user"]["email_verified"] is True
     assert reg_data["access_token"]
 
     # Duplicate email returns 409
     dup = client.post(
-        "/api/auth/register",
+        "/api/auth/send-code",
         json={"full_name": "QA Tester", "email": "qa.tester@gmail.com", "password": "QaPassword#123"},
     )
     assert dup.status_code == 409

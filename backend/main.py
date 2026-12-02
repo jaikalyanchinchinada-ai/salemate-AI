@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import smtplib
+import socket
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Optional
 
@@ -12,14 +15,16 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.agent import SalesMateAgent
-from backend.config import settings
+from backend.config import logger, settings
 from backend.database import DatabaseManager
 from backend.prompts import PROMPT_LIBRARY
 from backend.schemas import (
     AuthLoginRequest,
-    AuthRegisterRequest,
     AuthResponse,
+    AuthSendCodeRequest,
+    AuthSendCodeResponse,
     AuthUserInfo,
+    AuthVerifyCodeRequest,
     ChatRequest,
     ChatResponse,
     HealthResponse,
@@ -109,6 +114,51 @@ def require_auth(authorization: Optional[str] = Header(default=None)) -> dict[st
     return user
 
 
+def verify_email_domain(email: str) -> bool:
+    """Check whether the email domain resolves in DNS before attempting SMTP delivery."""
+    domain = email.rsplit("@", 1)[-1].strip().lower()
+    if not domain or "." not in domain:
+        return False
+    try:
+        socket.getaddrinfo(domain, None)
+        return True
+    except socket.gaierror:
+        return False
+
+
+def send_verification_email(to_email: str, full_name: str, code: str) -> None:
+    """Send a 6-digit verification code via configured SMTP (e.g. Gmail SMTP)."""
+    msg = EmailMessage()
+    msg["Subject"] = f"SalesMate AI — Your Verification Code: {code}"
+    msg["From"] = settings.smtp_from or settings.smtp_user
+    msg["To"] = to_email
+    msg.set_content(
+        f"Hello {full_name},\n\n"
+        f"Your SalesMate AI email verification code is: {code}\n\n"
+        f"This code expires in 10 minutes. If you did not request this, you can safely ignore this email.\n"
+    )
+    msg.add_alternative(
+        f"""
+        <div style="font-family:Inter,Arial,sans-serif;max-width:480px;margin:24px auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+          <h2 style="margin:0 0 8px;color:#0f172a;">Verify your email for SalesMate AI</h2>
+          <p style="color:#475569;font-size:14px;">Hi {full_name}, enter the 6-digit verification code below to activate your account:</p>
+          <div style="margin:20px 0;padding:16px;text-align:center;background:#f8fafc;border-radius:10px;font-family:monospace;font-size:28px;font-weight:700;letter-spacing:6px;color:#4f46e5;">
+            {code}
+          </div>
+          <p style="color:#64748b;font-size:12px;">This code expires in 10 minutes.</p>
+        </div>
+        """,
+        subtype="html",
+    )
+
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+        server.ehlo()
+        server.starttls()
+        server.ehlo()
+        server.login(settings.smtp_user, settings.smtp_password)
+        server.send_message(msg)
+
+
 @app.get("/health", response_model=HealthResponse)
 async def health_check() -> HealthResponse:
     return HealthResponse(
@@ -117,6 +167,7 @@ async def health_check() -> HealthResponse:
         provider=settings.active_provider,
         model=settings.active_model,
         auth_required=settings.auth_required,
+        smtp_configured=settings.has_smtp_configured,
         active_sessions=db.active_session_count(),
         products_count=len(db.list_products()),
         orders_count=len(db.list_orders()),
@@ -124,24 +175,105 @@ async def health_check() -> HealthResponse:
     )
 
 
-@app.post("/api/auth/register", response_model=AuthResponse)
-async def register_account(payload: AuthRegisterRequest) -> AuthResponse:
+@app.post("/api/auth/send-code", response_model=AuthSendCodeResponse)
+async def send_email_verification_code(payload: AuthSendCodeRequest) -> AuthSendCodeResponse:
+    if not settings.has_smtp_configured:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Gmail SMTP verification is not configured in .env yet. "
+                "Add SMTP_USER and a 16-character Gmail App Password in SMTP_PASSWORD, then restart Uvicorn "
+                "(or use Quick Sign In for QA review)."
+            ),
+        )
+
+    if not verify_email_domain(payload.email):
+        raise HTTPException(
+            status_code=400,
+            detail="Email domain does not resolve. Please enter a real Gmail or valid email address.",
+        )
+
     try:
-        user = db.register_user(
+        code = db.create_pending_verification(
             full_name=payload.full_name,
             email=payload.email,
             password=payload.password,
         )
-    except ValueError:
+    except ValueError as exc:
+        err = str(exc)
+        if err == "EMAIL_EXISTS":
+            raise HTTPException(
+                status_code=409,
+                detail="An account with this email already exists. Please sign in instead.",
+            )
+        if err.startswith("RESEND_COOLDOWN:"):
+            wait_s = err.split(":", 1)[1]
+            raise HTTPException(
+                status_code=429,
+                detail=f"Please wait {wait_s} seconds before requesting another verification code.",
+            )
+        raise HTTPException(status_code=400, detail="Unable to initiate email verification.")
+
+    try:
+        send_verification_email(payload.email, payload.full_name, code)
+    except smtplib.SMTPAuthenticationError:
+        db.clear_pending_verification(payload.email)
+        logger.error("SMTP authentication failed when sending verification email.")
         raise HTTPException(
-            status_code=409,
-            detail="An account with this email already exists. Please sign in instead.",
+            status_code=502,
+            detail="Gmail SMTP login failed. Check SMTP_USER and your 16-char Gmail App Password in .env.",
         )
+    except smtplib.SMTPRecipientsRefused:
+        db.clear_pending_verification(payload.email)
+        raise HTTPException(
+            status_code=400,
+            detail="Recipient email address was rejected by the mail server. Please verify your Gmail address.",
+        )
+    except Exception as exc:
+        db.clear_pending_verification(payload.email)
+        logger.error("Failed to deliver verification email: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=502,
+            detail="Could not deliver verification email. Check your internet connection and SMTP settings.",
+        )
+
+    return AuthSendCodeResponse(
+        sent=True,
+        email=payload.email,
+        expires_in_seconds=600,
+        message=f"Verification code sent to {payload.email}. Check your inbox (and Spam folder).",
+    )
+
+
+@app.post("/api/auth/verify-code", response_model=AuthResponse)
+async def verify_email_code(payload: AuthVerifyCodeRequest) -> AuthResponse:
+    try:
+        user = db.verify_pending_code(email=payload.email, code=payload.code)
+    except ValueError as exc:
+        err = str(exc)
+        if err == "EMAIL_EXISTS":
+            raise HTTPException(status_code=409, detail="This account is already registered. Please sign in.")
+        if err == "NO_PENDING_CODE":
+            raise HTTPException(status_code=400, detail="No verification code found for this email. Request a new code.")
+        if err == "CODE_EXPIRED":
+            raise HTTPException(status_code=400, detail="Verification code expired. Please request a new code.")
+        if err == "TOO_MANY_ATTEMPTS":
+            raise HTTPException(status_code=429, detail="Too many incorrect attempts. Please request a new verification code.")
+        raise HTTPException(status_code=400, detail="Invalid 6-digit verification code. Please try again.")
+
     token, expires_in = db.create_auth_token(user)
     return AuthResponse(
         access_token=token,
         expires_in_seconds=expires_in,
         user=AuthUserInfo(**user),
+    )
+
+
+@app.post("/api/auth/register")
+async def register_account_blocked() -> None:
+    raise HTTPException(
+        status_code=400,
+        detail="Email verification is required. Request a code via /api/auth/send-code and verify via /api/auth/verify-code.",
     )
 
 

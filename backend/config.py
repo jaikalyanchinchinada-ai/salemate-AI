@@ -77,6 +77,20 @@ class Settings:
     auth_required: bool = True
     demo_user_email: str = "demo.reviewer@gmail.com"
     demo_user_password: str = "SalesMate#2026"
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+
+    @property
+    def has_smtp_configured(self) -> bool:
+        return (
+            bool(self.smtp_user)
+            and bool(self.smtp_password)
+            and self.smtp_user != "your_gmail_address@gmail.com"
+            and self.smtp_password != "your_16_char_gmail_app_password"
+        )
 
     @property
     def has_anthropic_key(self) -> bool:
@@ -139,6 +153,11 @@ def get_settings() -> Settings:
         or "demo.reviewer@gmail.com",
         demo_user_password=os.getenv("DEMO_USER_PASSWORD", "SalesMate#2026").strip()
         or "SalesMate#2026",
+        smtp_host=os.getenv("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com",
+        smtp_port=_safe_int("SMTP_PORT", 587, 1, 65535),
+        smtp_user=os.getenv("SMTP_USER", "").strip(),
+        smtp_password=os.getenv("SMTP_PASSWORD", "").strip(),
+        smtp_from=os.getenv("SMTP_FROM", "").strip() or os.getenv("SMTP_USER", "").strip(),
         base_dir=BASE_DIR,
         data_dir=BASE_DIR / "data",
         evaluations_dir=BASE_DIR / "evaluations",

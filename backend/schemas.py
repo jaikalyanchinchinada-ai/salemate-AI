@@ -70,6 +70,7 @@ class HealthResponse(BaseModel):
     provider: str = "anthropic"
     model: str
     auth_required: bool = True
+    smtp_configured: bool = False
     active_sessions: int
     products_count: int
     orders_count: int
@@ -117,6 +118,57 @@ class AuthUserInfo(BaseModel):
     email: str
     role: str = "user"
     is_demo: bool = False
+    email_verified: bool = True
+
+
+class AuthSendCodeRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=80)
+    email: str = Field(..., min_length=5, max_length=120)
+    password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_send_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Full name must be at least 2 characters.")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def clean_send_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not _EMAIL_RE.match(cleaned):
+            raise ValueError("Please enter a valid email address (e.g. name@gmail.com).")
+        return cleaned
+
+
+class AuthSendCodeResponse(BaseModel):
+    sent: bool
+    email: str
+    expires_in_seconds: int
+    message: str
+
+
+class AuthVerifyCodeRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+    code: str = Field(..., min_length=6, max_length=6)
+
+    @field_validator("email")
+    @classmethod
+    def clean_verify_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not _EMAIL_RE.match(cleaned):
+            raise ValueError("Please enter a valid email address.")
+        return cleaned
+
+    @field_validator("code")
+    @classmethod
+    def clean_code(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not re.fullmatch(r"\d{6}", cleaned):
+            raise ValueError("Verification code must be a 6-digit number.")
+        return cleaned
 
 
 class AuthResponse(BaseModel):

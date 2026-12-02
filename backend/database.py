@@ -36,6 +36,7 @@ class DatabaseManager:
         self._tickets: list[dict[str, Any]] = self._load_json(self.tickets_path, [])
         self._users: list[dict[str, Any]] = self._load_json(self.users_path, [])
         self._auth_tokens: dict[str, dict[str, Any]] = {}
+        self._pending_verifications: dict[str, dict[str, Any]] = {}
         self._ensure_demo_user()
 
         # Session memory: session_id -> list of {role, content}
@@ -364,7 +365,89 @@ class DatabaseManager:
             "email": user["email"],
             "role": user.get("role", "user"),
             "is_demo": bool(user.get("is_demo", False)),
+            "email_verified": bool(user.get("email_verified", True)),
         }
+
+    def create_pending_verification(
+        self,
+        full_name: str,
+        email: str,
+        password: str,
+        ttl_seconds: int = 600,
+        cooldown_seconds: int = 15,
+    ) -> str:
+        cleaned_email = email.strip().lower()
+        now = time.time()
+        with self._lock:
+            if any(u.get("email") == cleaned_email for u in self._users):
+                raise ValueError("EMAIL_EXISTS")
+            existing = self._pending_verifications.get(cleaned_email)
+            if existing and (now - existing["last_sent_at"]) < cooldown_seconds:
+                wait_s = int(cooldown_seconds - (now - existing["last_sent_at"])) + 1
+                raise ValueError(f"RESEND_COOLDOWN:{wait_s}")
+
+            code = f"{secrets.randbelow(900000) + 100000}"
+            pwd_salt = secrets.token_hex(16)
+            code_salt = secrets.token_hex(16)
+            self._pending_verifications[cleaned_email] = {
+                "full_name": full_name.strip(),
+                "email": cleaned_email,
+                "salt": pwd_salt,
+                "password_hash": self._hash_password(password, pwd_salt),
+                "code_salt": code_salt,
+                "code_hash": self._hash_password(code, code_salt),
+                "expires_at": now + ttl_seconds,
+                "last_sent_at": now,
+                "attempts": 0,
+            }
+            return code
+
+    def clear_pending_verification(self, email: str) -> None:
+        cleaned_email = email.strip().lower()
+        with self._lock:
+            self._pending_verifications.pop(cleaned_email, None)
+
+    def verify_pending_code(self, email: str, code: str) -> dict[str, Any]:
+        cleaned_email = email.strip().lower()
+        cleaned_code = code.strip()
+        now = time.time()
+        with self._lock:
+            if any(u.get("email") == cleaned_email for u in self._users):
+                self._pending_verifications.pop(cleaned_email, None)
+                raise ValueError("EMAIL_EXISTS")
+            pending = self._pending_verifications.get(cleaned_email)
+            if not pending:
+                raise ValueError("NO_PENDING_CODE")
+            if now > pending["expires_at"]:
+                self._pending_verifications.pop(cleaned_email, None)
+                raise ValueError("CODE_EXPIRED")
+            if pending["attempts"] >= 5:
+                self._pending_verifications.pop(cleaned_email, None)
+                raise ValueError("TOO_MANY_ATTEMPTS")
+
+            actual_hash = self._hash_password(cleaned_code, pending["code_salt"])
+            if not hmac.compare_digest(pending["code_hash"], actual_hash):
+                pending["attempts"] += 1
+                if pending["attempts"] >= 5:
+                    self._pending_verifications.pop(cleaned_email, None)
+                    raise ValueError("TOO_MANY_ATTEMPTS")
+                raise ValueError("INVALID_CODE")
+
+            self._pending_verifications.pop(cleaned_email, None)
+            user = {
+                "user_id": f"USR-{len(self._users) + 1:04d}",
+                "full_name": pending["full_name"],
+                "email": cleaned_email,
+                "role": "user",
+                "is_demo": False,
+                "email_verified": True,
+                "salt": pending["salt"],
+                "password_hash": pending["password_hash"],
+                "created_at": _utc_now_iso(),
+            }
+            self._users.append(user)
+            self._save_users()
+            return self._public_user(user)
 
     def register_user(self, full_name: str, email: str, password: str) -> dict[str, Any]:
         cleaned_email = email.strip().lower()

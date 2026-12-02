@@ -31,8 +31,10 @@ const PAGE_ORDER = ["overview", "chat", "insights", "tickets", "prompt-lab", "an
 
 let currentSessionId = `sess-${Math.random().toString(36).slice(2, 10)}`;
 let apiKeyConfigured = false;
+let smtpConfigured = false;
 let authToken = sessionStorage.getItem("salesmate_token") || "";
 let authMode = "login";
+let pendingSignup = null;
 
 let cachedProducts = [];
 let cachedOrders = [];
@@ -122,6 +124,7 @@ function hideAuthModal(user) {
       .map((part) => part[0].toUpperCase())
       .join("") || "SM";
     document.getElementById("user-avatar").textContent = initials;
+    document.getElementById("user-verified-badge").classList.toggle("hidden", !user.email_verified);
     document.getElementById("user-profile-box").classList.remove("hidden");
   }
 }
@@ -765,15 +768,20 @@ async function loadAnalytics() {
 
 function switchAuthTab(mode) {
   authMode = mode;
+  pendingSignup = null;
   document.getElementById("tab-login").classList.toggle("active", mode === "login");
   document.getElementById("tab-register").classList.toggle("active", mode === "register");
   document.getElementById("tab-login").setAttribute("aria-selected", String(mode === "login"));
   document.getElementById("tab-register").setAttribute("aria-selected", String(mode === "register"));
   const isReg = mode === "register";
+  document.getElementById("auth-form").classList.remove("hidden");
+  document.getElementById("otp-form").classList.add("hidden");
   document.getElementById("auth-name-label").classList.toggle("hidden", !isReg);
   document.getElementById("auth-name").required = isReg;
-  document.getElementById("auth-submit-btn").textContent = isReg ? "Create Account" : "Sign In";
+  document.getElementById("smtp-setup-note").classList.toggle("hidden", !isReg || smtpConfigured);
+  document.getElementById("auth-submit-btn").textContent = isReg ? "Send Verification Code" : "Sign In";
   document.getElementById("auth-feedback").textContent = "";
+  document.getElementById("otp-feedback").textContent = "";
 }
 
 function loadAllDashboardData() {
@@ -786,6 +794,8 @@ function loadAllDashboardData() {
 async function initializeAppSession() {
   try {
     const health = await apiFetch("/health");
+    smtpConfigured = Boolean(health.smtp_configured);
+    document.getElementById("smtp-setup-note").classList.toggle("hidden", authMode !== "register" || smtpConfigured);
     if (!health.auth_required) {
       hideAuthModal(null);
       loadAllDashboardData();
@@ -822,19 +832,32 @@ document.addEventListener("DOMContentLoaded", () => {
     const submitBtn = document.getElementById("auth-submit-btn");
     submitBtn.disabled = true;
     feedback.className = "form-feedback";
-    feedback.textContent = "Authenticating...";
+    feedback.textContent = authMode === "register" ? "Sending verification code..." : "Authenticating...";
     try {
       const email = document.getElementById("auth-email").value.trim();
       const password = document.getElementById("auth-password").value;
-      const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
-      const body =
-        authMode === "register"
-          ? { full_name: document.getElementById("auth-name").value.trim(), email, password }
-          : { email, password };
 
-      const res = await apiFetch(endpoint, {
+      if (authMode === "register") {
+        const full_name = document.getElementById("auth-name").value.trim();
+        const sendRes = await apiFetch("/api/auth/send-code", {
+          method: "POST",
+          body: JSON.stringify({ full_name, email, password }),
+        });
+        pendingSignup = { full_name, email: sendRes.email, password };
+        document.getElementById("auth-form").classList.add("hidden");
+        document.getElementById("otp-form").classList.remove("hidden");
+        document.getElementById("otp-target-email").textContent = sendRes.email;
+        document.getElementById("otp-code").value = "";
+        document.getElementById("otp-feedback").className = "form-feedback ok";
+        document.getElementById("otp-feedback").textContent = sendRes.message;
+        document.getElementById("otp-code").focus();
+        showToast("6-digit verification code sent!", "ok");
+        return;
+      }
+
+      const res = await apiFetch("/api/auth/login", {
         method: "POST",
-        body: JSON.stringify(body),
+        body: JSON.stringify({ email, password }),
       });
       setAuthToken(res.access_token);
       hideAuthModal(res.user);
@@ -847,6 +870,63 @@ document.addEventListener("DOMContentLoaded", () => {
     } finally {
       submitBtn.disabled = false;
     }
+  });
+
+  document.getElementById("otp-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!pendingSignup) return;
+    const feedback = document.getElementById("otp-feedback");
+    const submitBtn = document.getElementById("otp-submit-btn");
+    submitBtn.disabled = true;
+    feedback.className = "form-feedback";
+    feedback.textContent = "Verifying code...";
+    try {
+      const code = document.getElementById("otp-code").value.trim();
+      const res = await apiFetch("/api/auth/verify-code", {
+        method: "POST",
+        body: JSON.stringify({ email: pendingSignup.email, code }),
+      });
+      pendingSignup = null;
+      setAuthToken(res.access_token);
+      hideAuthModal(res.user);
+      document.getElementById("auth-form").reset();
+      document.getElementById("otp-form").reset();
+      switchAuthTab("login");
+      showToast(`Gmail verified! Welcome, ${res.user.full_name}`, "ok");
+      loadAllDashboardData();
+    } catch (err) {
+      feedback.className = "form-feedback err";
+      feedback.textContent = err.message;
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  document.getElementById("resend-otp-btn").addEventListener("click", async () => {
+    if (!pendingSignup) return;
+    const feedback = document.getElementById("otp-feedback");
+    const btn = document.getElementById("resend-otp-btn");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/auth/send-code", {
+        method: "POST",
+        body: JSON.stringify(pendingSignup),
+      });
+      feedback.className = "form-feedback ok";
+      feedback.textContent = res.message;
+      showToast("New verification code sent", "ok");
+    } catch (err) {
+      feedback.className = "form-feedback err";
+      feedback.textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById("back-to-register-btn").addEventListener("click", () => {
+    document.getElementById("otp-form").classList.add("hidden");
+    document.getElementById("auth-form").classList.remove("hidden");
+    document.getElementById("otp-feedback").textContent = "";
   });
 
   document.getElementById("fill-demo-btn").addEventListener("click", () => {
