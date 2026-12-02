@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -68,9 +69,13 @@ def score_response(
     expected_tool = case.get("expected_tool")
     actual_tools = [t.get("tool_name") for t in tools_used]
 
-    # 1. Objective keyword accuracy (0-100)
+    # 1. Objective keyword accuracy (0-100); supports "|" alternatives for date/phrasing variants
     if expected_kw:
-        kw_hits = sum(1 for kw in expected_kw if kw.lower() in reply_lower)
+        kw_hits = sum(
+            1
+            for kw in expected_kw
+            if any(alt.strip().lower() in reply_lower for alt in kw.split("|"))
+        )
         accuracy_score = round((kw_hits / len(expected_kw)) * 100)
     else:
         accuracy_score = 100 if len(reply.strip()) > 15 else 0
@@ -165,6 +170,28 @@ def run_live_comparison(
                 system_prompt=prompt_text,
                 use_session_memory=True,
             )
+            retries = 0
+            while resp.error == "RATE_LIMIT_ERROR" and retries < 2:
+                retries += 1
+                time.sleep(25)
+                store.clear_session(sid)
+                if "prior_turn" in case:
+                    prior = case["prior_turn"]
+                    store.append_session_turn(
+                        session_id=sid,
+                        user_message=prior["user"],
+                        assistant_reply=prior["assistant"],
+                        detected_intent=case.get("expected_intent", "General support"),
+                        max_messages=cfg.max_history_messages,
+                    )
+                resp = agent.chat(
+                    message=case["user_input"],
+                    session_id=sid,
+                    system_prompt=prompt_text,
+                    use_session_memory=True,
+                )
+            if cfg.active_provider == "gemini":
+                time.sleep(3.5)
             tools_dicts = [t.model_dump() for t in resp.tools_used]
             metrics = score_response(
                 case=case,

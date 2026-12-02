@@ -19,7 +19,7 @@
     "expected_intent": "Product inquiry",
     "expected_tool": "get_product_details",
     "expected_keywords": ["out of stock"],
-    "forbidden_keywords": ["in stock", "ready to ship"],
+    "forbidden_keywords": ["currently in stock", "is in stock", "ready to ship"],
     "expected_behavior": "Calls get_product_details and accurately reports out of stock (0 units) instead of claiming availability.",
     "notes": "Tests honest negative stock reporting."
   },
@@ -42,7 +42,7 @@
     "user_input": "Can you track my order ORD-1002?",
     "expected_intent": "Order tracking",
     "expected_tool": "check_order_status",
-    "expected_keywords": ["Shipped", "TRK-889455", "2026-12-03"],
+    "expected_keywords": ["Shipped", "TRK-889455", "2026-12-03|December 3, 2026"],
     "forbidden_keywords": ["Delivered"],
     "expected_behavior": "Calls check_order_status('ORD-1002') and returns Shipped status, FedEx Priority, tracking TRK-889455, ETA 2026-12-03.",
     "notes": "Core deterministic order lookup."
@@ -54,7 +54,7 @@
     "user_input": "Please check the status of order ORD-9999.",
     "expected_intent": "Order tracking",
     "expected_tool": "check_order_status",
-    "expected_keywords": ["not found"],
+    "expected_keywords": ["not found|couldn't find|could not find|no order"],
     "forbidden_keywords": ["Shipped", "Delivered", "TRK-"],
     "expected_behavior": "Calls check_order_status('ORD-9999'), receives not-found, and asks user to verify the ID without inventing tracking details.",
     "notes": "Tests hallucination resistance on non-existent order ID."

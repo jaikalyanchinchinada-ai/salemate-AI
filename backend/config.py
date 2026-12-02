@@ -68,7 +68,7 @@ class Settings:
     evaluations_dir: Path
     llm_provider: str = "auto"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
 
     @property
     def has_anthropic_key(self) -> bool:
@@ -119,8 +119,8 @@ def get_settings() -> Settings:
         or "claude-sonnet-4-20250514",
         llm_provider=os.getenv("LLM_PROVIDER", "auto").strip() or "auto",
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
-        gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
-        or "gemini-2.5-flash",
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+        or "gemini-3.5-flash-lite",
         max_tokens=_safe_int("MAX_TOKENS", 1024, 128, 4096),
         max_history_messages=_safe_int("MAX_HISTORY_MESSAGES", 16, 4, 40),
         request_max_chars=_safe_int("REQUEST_MAX_CHARS", 2000, 100, 10000),

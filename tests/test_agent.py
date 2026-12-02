@@ -299,10 +299,10 @@ def test_gemini_multi_round_tool_calling_and_errors(isolated_db: DatabaseManager
         evaluations_dir=settings.evaluations_dir,
         llm_provider="auto",
         gemini_api_key="AIzaFakeTestKey12345",
-        gemini_model="gemini-2.5-flash",
+        gemini_model="gemini-3.5-flash-lite",
     )
     assert gemini_settings.active_provider == "gemini"
-    assert gemini_settings.active_model == "gemini-2.5-flash"
+    assert gemini_settings.active_model == "gemini-3.5-flash-lite"
     assert gemini_settings.has_api_key is True
 
     round_1 = FakeHTTPResponse(
@@ -353,7 +353,7 @@ def test_gemini_multi_round_tool_calling_and_errors(isolated_db: DatabaseManager
     )
     res = gem_agent.chat("Where is ORD-1002?", session_id="gem-sess-1")
     assert res.provider == "gemini"
-    assert res.model == "gemini-2.5-flash"
+    assert res.model == "gemini-3.5-flash-lite"
     assert res.detected_intent == "Order tracking"
     assert len(res.tools_used) == 1
     assert res.tools_used[0].tool_name == "check_order_status"

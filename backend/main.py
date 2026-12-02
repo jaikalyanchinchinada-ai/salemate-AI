@@ -190,8 +190,8 @@ async def compare_prompts(payload: PromptCompareRequest) -> dict[str, Any]:
         if not selected_cases:
             raise HTTPException(status_code=400, detail="No matching test_case_ids found.")
     else:
-        # Default to a compact 5-case benchmark subset to conserve API credits
-        selected_cases = cases[:5]
+        # Default to a compact 3-case benchmark subset to stay within free-tier RPM limits
+        selected_cases = cases[:3]
 
     if payload.mode == "deterministic_preview":
         return {

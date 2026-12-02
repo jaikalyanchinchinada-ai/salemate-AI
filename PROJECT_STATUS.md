@@ -26,15 +26,14 @@ Last Updated: 2026-12-02
 
 ## Commands Executed & Verification
 - `.venv/bin/pip install -r requirements.txt` -> Exited 0 (FastAPI, Uvicorn, Anthropic SDK, Pydantic, python-dotenv, pytest, httpx installed).
-- `.venv/bin/python -c "from fastapi.testclient import TestClient; from backend.main import app; ..."` -> `200 OK` on `/health`.
-- `.venv/bin/pytest -v` -> **15 passed, 1 skipped** (`test_live_llm_api_smoke` skipped because neither `GEMINI_API_KEY` nor `ANTHROPIC_API_KEY` is set).
-- `.venv/bin/python evaluations/evaluate.py` -> Loaded 20 scenarios; Basic Prompt `1/8`, Improved Prompt `8/8`.
+- `.venv/bin/pytest -v -k "not test_live_llm_api_smoke"` -> **15 passed**.
+- `.venv/bin/pytest -v -k test_live_llm_api_smoke` -> **1 passed** (live `gemini-3.5-flash-lite` tool call on `ORD-1002`).
+- `.venv/bin/python evaluations/evaluate.py --live` -> Loaded 20 scenarios; Basic `1/8` vs Improved `8/8` structural audit; 5-case live comparison on `gemini-3.5-flash-lite` (`Basic 92.4%` vs `Improved 93.4%`, saved to `evaluations/last_run.json`).
 
 ## Known Problems / Environment Notes
-- Neither `GEMINI_API_KEY` nor `ANTHROPIC_API_KEY` is currently configured in `.env`, so live LLM chat and live Prompt Lab runs are ready in code but unexecuted against the live endpoint.
-- `screenshots/` directory is created and ready; live UI screenshots can be captured once `.env` is configured and the server is started.
+- Live evaluation currently uses `GEMINI_API_KEY` (`gemini-3.5-flash-lite`) because `ANTHROPIC_API_KEY` is not configured; `LLM_PROVIDER=auto` switches back to Claude automatically whenever `ANTHROPIC_API_KEY` is supplied.
+- `screenshots/` directory is ready for dashboard UI screenshots captured during your local browser demo.
 
 ## Remaining Tasks / Exact Next Action for User
-1. Set a free `GEMINI_API_KEY` (from Google AI Studio) or `ANTHROPIC_API_KEY` in `.env`.
-2. Start the server: `.venv/bin/uvicorn backend.main:app --reload` (or `.venv\Scripts\activate && uvicorn backend.main:app --reload` on Windows).
-3. Run `pytest -v` and `python evaluations/evaluate.py --live` to verify live tool calling and capture Prompt Lab comparison metrics + dashboard screenshots.
+1. Start the app locally: `source .venv/bin/activate && uvicorn backend.main:app --reload` (or `.venv\Scripts\activate && uvicorn backend.main:app --reload` on Windows) and open `http://127.0.0.1:8000`.
+2. Save screenshots (`overview.png`, `chat-inspector.png`, `prompt-lab.png`) in `screenshots/` and commit/push updated files to GitHub (`.env` stays excluded by `.gitignore`).

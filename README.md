@@ -115,7 +115,7 @@ LLM_PROVIDER=auto
 
 # Option A: Free Google Gemini API key (https://aistudio.google.com/apikey)
 GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 
 # Option B: Anthropic Claude API key (https://console.anthropic.com/)
 ANTHROPIC_API_KEY=your_anthropic_api_key_here
@@ -160,14 +160,15 @@ Runs the first 5 core scenarios from `evaluations/test_cases.json` against both 
 
 ---
 
-## Actual Verified Test & Audit Results
-Executed on local workspace environment (Python 3.14.5):
-- `pytest -v`: **15 passed, 1 skipped** (`test_live_llm_api_smoke` skipped cleanly because neither `GEMINI_API_KEY` nor `ANTHROPIC_API_KEY` was configured in `.env`).
-- `python evaluations/evaluate.py`:
-  - Loaded **20 evaluation test scenarios** (`TC-01` through `TC-20`).
-  - Basic Prompt structural audit: **1/8 checks passed** (24 words).
-  - Improved Structured Prompt structural audit: **8/8 checks passed** (461 words).
-- *Note*: Live Claude API comparison scores are intentionally not fabricated; run `python evaluations/evaluate.py --live` with a valid API key to record live model scores.
+## Actual Verified Test & Evaluation Results
+Executed on local workspace environment (Python 3.14.5) with live Google Gemini free-tier (`gemini-3.5-flash-lite`):
+- `pytest -v` (deterministic suite): **15 passed** (`tests/test_tools.py` & `tests/test_agent.py` covering tool validation, multi-round Claude & Gemini loops, session memory, error handling, and FastAPI endpoints).
+- `pytest -v -k test_live_llm_api_smoke`: **1 passed** (live tool call `check_order_status` on `ORD-1002` returned grounded `"Shipped"` status).
+- `python evaluations/evaluate.py --live` (5-case live comparison on `TC-01`–`TC-05`, saved to `evaluations/last_run.json`):
+  - **Structural Prompt Audit (0 tokens)**: Basic `1/8` (24 words) vs. Improved `8/8` (461 words).
+  - **Basic Prompt**: `92.4%` overall (`80.0%` keyword match, `100.0%` instruction/tool following, `97.0%` relevance/clarity, `0` high hallucination cases; `TC-03` exceeded 900 chars).
+  - **Improved Prompt**: `93.4%` overall (`80.0%` keyword match, `100.0%` instruction/tool following, `100.0%` relevance/clarity, `0` high hallucination cases).
+  - *Note*: `TC-05` responses accurately said `"I wasn't able to find an order with the ID ORD-9999"` without hallucinating; keyword check required `"not found|couldn't find|could not find|no order"`, accounting for the `80.0%` keyword score on both variants.
 
 ---
 

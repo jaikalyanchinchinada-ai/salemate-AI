@@ -561,8 +561,8 @@ class SalesMateAgent:
                 provider=provider,
                 error="CONNECTION_ERROR",
             )
-        except anthropic.APIError as exc:
-            logger.error("Claude API returned an error: %s", type(exc).__name__)
+        except (anthropic.APIError, RuntimeError) as exc:
+            logger.error("%s API returned an error: %s", provider.capitalize(), exc)
             intent = detect_intent(message, tools_used)
             self.db.record_chat_metrics(intent, [], False, {}, had_api_error=True)
             return ChatResponse(
