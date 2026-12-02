@@ -185,6 +185,9 @@ function switchPage(pageId) {
   document.getElementById("page-title").textContent = meta.title;
   document.getElementById("page-subtitle").textContent = meta.subtitle;
   document.getElementById("breadcrumb-page").textContent = meta.title;
+  document.querySelectorAll('[data-jump="chat"]').forEach((btn) => {
+    btn.classList.toggle("hidden", pageId === "chat");
+  });
   toggleMobileSidebar(false);
 
   if (pageId === "insights") loadInsights();
