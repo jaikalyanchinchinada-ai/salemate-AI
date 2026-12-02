@@ -67,7 +67,10 @@ async def enforce_request_size_limit(request: Request, call_next: Any) -> Any:
                 )
         except ValueError:
             pass
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, max-age=0"
+    return response
 
 
 @app.get("/", include_in_schema=False)

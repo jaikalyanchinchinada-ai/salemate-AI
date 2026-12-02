@@ -1000,14 +1000,61 @@ tbody tr:last-child td {
   flex-wrap: wrap;
 }
 
-.tool-card pre {
+.tool-card-body {
   margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tool-arg-row {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.tool-summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tool-summary-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 0.8rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tool-raw-toggle {
+  margin-top: 8px;
+}
+
+.tool-raw-toggle summary {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.tool-raw-toggle summary:hover {
+  color: var(--primary);
+}
+
+.tool-card pre {
+  margin-top: 6px;
   background: #0f172a;
   color: #e2e8f0;
   padding: 10px;
   border-radius: 8px;
   overflow-x: auto;
-  font-size: 0.74rem;
+  font-size: 0.73rem;
   line-height: 1.45;
 }
 

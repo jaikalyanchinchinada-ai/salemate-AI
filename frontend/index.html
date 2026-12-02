@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v=4" />
 </head>
 <body>
   <!-- Toast Notifications -->
@@ -181,7 +181,7 @@
               <span class="badge badge-demo" data-tooltip="Safe mock store inventory from data/products.json">Mock Data</span>
             </div>
             <strong class="kpi-value" id="kpi-products"><span class="skeleton skeleton-num"></span></strong>
-            <span class="kpi-foot">Searchable via get_product_details</span>
+            <span class="kpi-foot">Searchable by AI assistant</span>
           </div>
           <div class="kpi-card">
             <div class="kpi-top">
@@ -189,7 +189,7 @@
               <span class="badge badge-demo" data-tooltip="Mock order states including Delayed & Cancelled">Mock Data</span>
             </div>
             <strong class="kpi-value" id="kpi-orders"><span class="skeleton skeleton-num"></span></strong>
-            <span class="kpi-foot">Trackable via check_order_status</span>
+            <span class="kpi-foot">Real-time mock order tracking</span>
           </div>
           <div class="kpi-card">
             <div class="kpi-top">
@@ -359,7 +359,7 @@
             <div class="card-header">
               <div>
                 <h3>Captured Customer Leads</h3>
-                <p class="card-sub">Collected via <code>collect_customer_details</code></p>
+                <p class="card-sub">Saved automatically during sales &amp; support conversations</p>
               </div>
               <span class="badge badge-demo">Sample + Live</span>
             </div>
@@ -410,7 +410,7 @@
             <div class="card-header">
               <div>
                 <h3>Support Tickets</h3>
-                <p class="card-sub">Stored persistently in <code>data/tickets.json</code></p>
+                <p class="card-sub">Persistent customer support &amp; escalation queue</p>
               </div>
               <div class="ticket-filters" role="group" aria-label="Filter tickets">
                 <button type="button" class="filter-pill active" data-ticket-filter="all">All</button>
@@ -608,6 +608,6 @@
     </main>
   </div>
 
-  <script src="/static/script.js"></script>
+  <script src="/static/script.js?v=4"></script>
 </body>
 </html>

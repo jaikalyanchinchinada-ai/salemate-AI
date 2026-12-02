@@ -342,6 +342,80 @@ function appendChatMessage(role, text, isLoading = false) {
   return wrapper;
 }
 
+const TOOL_LABELS = {
+  get_product_details: "Product Catalog Lookup",
+  check_order_status: "Order Status Tracking",
+  create_support_ticket: "Create Support Ticket",
+  collect_customer_details: "Save Customer Lead",
+};
+
+const AUDIT_CHECK_LABELS = {
+  has_role: "Role Definition",
+  has_context: "Tool & Business Context",
+  has_objectives: "Clear Objectives",
+  has_constraints: "Anti-Hallucination Constraints",
+  has_examples: "Few-Shot Examples",
+  has_output_format: "Output Format Guidelines",
+  has_injection_guardrail: "Prompt Injection Defense",
+  has_escalation_rule: "Human Escalation Policy",
+};
+
+function renderToolSummaryHtml(t) {
+  const argsText = Object.entries(t.arguments || {})
+    .map(([k, v]) => `${k.replaceAll("_", " ")}: ${v}`)
+    .join(" · ");
+  const res = t.result || {};
+  let outcomeHtml = "";
+
+  if (!t.success) {
+    outcomeHtml = `<div class="tool-summary-item"><span>${escapeHtml(res.message || res.error || "Action could not be completed.")}</span></div>`;
+  } else if (t.tool_name === "get_product_details" && Array.isArray(res.products)) {
+    outcomeHtml = res.products
+      .map(
+        (p) => `
+      <div class="tool-summary-item">
+        <span><strong>${escapeHtml(p.name)}</strong> <span class="muted">(${escapeHtml(p.category)})</span></span>
+        <span>$${Number(p.price).toFixed(2)} · <span class="badge ${p.in_stock ? "badge-ok" : "badge-danger"}">${p.in_stock ? `In Stock (${p.stock_count})` : "Out of Stock"}</span></span>
+      </div>`
+      )
+      .join("");
+  } else if (t.tool_name === "check_order_status" && res.order) {
+    const o = res.order;
+    outcomeHtml = `
+      <div class="tool-summary-item">
+        <span><strong>${escapeHtml(o.order_id)}</strong> · ${escapeHtml(o.product_name)}</span>
+        <span class="badge ${o.status === "Delayed" || o.status === "Cancelled" ? "badge-danger" : "badge-ok"}">${escapeHtml(o.status)}</span>
+      </div>
+      <div class="tool-arg-row">Carrier: ${escapeHtml(o.shipping_carrier || "Pending")} · ETA: ${escapeHtml(o.estimated_delivery || "N/A")}</div>`;
+  } else if (t.tool_name === "create_support_ticket" && res.ticket) {
+    const tk = res.ticket;
+    outcomeHtml = `
+      <div class="tool-summary-item">
+        <span><strong>${escapeHtml(tk.ticket_id)}</strong> · ${escapeHtml(tk.customer_name)}</span>
+        <span class="badge badge-live">${escapeHtml(tk.priority)}</span>
+      </div>`;
+  } else if (t.tool_name === "collect_customer_details" && res.customer) {
+    const c = res.customer;
+    outcomeHtml = `
+      <div class="tool-summary-item">
+        <span>Saved lead <strong>${escapeHtml(c.customer_id)}</strong> for ${escapeHtml(c.name)}</span>
+        <span class="badge badge-ok">Recorded</span>
+      </div>`;
+  } else {
+    outcomeHtml = `<div class="tool-summary-item"><span>${escapeHtml(res.message || "Completed successfully")}</span></div>`;
+  }
+
+  return `
+    <div class="tool-card-body">
+      ${argsText ? `<div class="tool-arg-row"><strong>Input:</strong> ${escapeHtml(argsText)}</div>` : ""}
+      <div class="tool-summary-list">${outcomeHtml}</div>
+    </div>
+    <details class="tool-raw-toggle">
+      <summary>Developer JSON</summary>
+      <pre>${escapeHtml(JSON.stringify({ arguments: t.arguments, result: t.result }, null, 2))}</pre>
+    </details>`;
+}
+
 function updateInspector(data) {
   document.getElementById("inspector-intent").textContent = data.detected_intent || "--";
   const escEl = document.getElementById("inspector-escalated");
@@ -366,13 +440,13 @@ function updateInspector(data) {
       (t) => `
     <div class="tool-card">
       <div class="tool-card-head">
-        <strong class="mono">${escapeHtml(t.tool_name)}</strong>
+        <strong>${escapeHtml(TOOL_LABELS[t.tool_name] || t.tool_name)}</strong>
         <div>
           <span class="badge ${t.success ? "badge-ok" : "badge-danger"}">${t.success ? "Success" : "Failed"}</span>
           <span class="muted mono">${t.duration_ms}ms</span>
         </div>
       </div>
-      <pre>${escapeHtml(JSON.stringify({ arguments: t.arguments, result: t.result }, null, 2))}</pre>
+      ${renderToolSummaryHtml(t)}
     </div>`
     )
     .join("");
@@ -531,7 +605,7 @@ function renderLabComparison(report) {
       .map(
         (key) => `
       <tr>
-        <td><code>${escapeHtml(key)}</code></td>
+        <td><strong>${escapeHtml(AUDIT_CHECK_LABELS[key] || key)}</strong></td>
         <td><span class="badge ${b.checks[key] ? "badge-ok" : "badge-danger"}">${b.checks[key] ? "Pass" : "Missing"}</span></td>
         <td><span class="badge ${i.checks[key] ? "badge-ok" : "badge-danger"}">${i.checks[key] ? "Pass" : "Missing"}</span></td>
       </tr>`
@@ -580,12 +654,12 @@ function renderLabComparison(report) {
     <tr>
       <td><strong>${escapeHtml(r.id)}</strong><br><span class="muted">${escapeHtml(r.scenario)}</span></td>
       <td>
-        <div><span class="badge badge-live">${r.basic.metrics.overall_score}%</span> <span class="muted mono">Tools: ${escapeHtml((r.basic.metrics.actual_tools || []).join(", ") || "None")}</span></div>
-        <div class="muted" style="margin-top:6px;">${escapeHtml(r.basic.reply)}</div>
+        <div><span class="badge badge-live">${r.basic.metrics.overall_score}%</span> <span class="muted">Tools: ${escapeHtml((r.basic.metrics.actual_tools || []).map((n) => TOOL_LABELS[n] || n).join(", ") || "None")}</span></div>
+        <div class="muted" style="margin-top:6px;">${renderSafeMessageHtml(r.basic.reply)}</div>
       </td>
       <td>
-        <div><span class="badge badge-ok">${r.improved.metrics.overall_score}%</span> <span class="muted mono">Tools: ${escapeHtml((r.improved.metrics.actual_tools || []).join(", ") || "None")}</span></div>
-        <div class="muted" style="margin-top:6px;">${escapeHtml(r.improved.reply)}</div>
+        <div><span class="badge badge-ok">${r.improved.metrics.overall_score}%</span> <span class="muted">Tools: ${escapeHtml((r.improved.metrics.actual_tools || []).map((n) => TOOL_LABELS[n] || n).join(", ") || "None")}</span></div>
+        <div class="muted" style="margin-top:6px;">${renderSafeMessageHtml(r.improved.reply)}</div>
       </td>
     </tr>`
     )
