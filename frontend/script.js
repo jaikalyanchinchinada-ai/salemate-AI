@@ -7,7 +7,7 @@ const PAGE_META = {
   },
   chat: {
     title: "AI Chat",
-    subtitle: "Interactive Claude conversational agent with real Python tool calling & memory",
+    subtitle: "Live conversational agent with real Python tool calling & session memory",
   },
   insights: {
     title: "Customer Insights",
@@ -27,10 +27,17 @@ const PAGE_META = {
   },
 };
 
+const PAGE_ORDER = ["overview", "chat", "insights", "tickets", "prompt-lab", "analytics"];
+
 let currentSessionId = `sess-${Math.random().toString(36).slice(2, 10)}`;
 let apiKeyConfigured = false;
 let authToken = sessionStorage.getItem("salesmate_token") || "";
 let authMode = "login";
+
+let cachedProducts = [];
+let cachedOrders = [];
+let cachedTickets = [];
+let ticketFilter = "all";
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -41,20 +48,80 @@ function escapeHtml(str) {
     .replaceAll("'", "&#39;");
 }
 
+function showToast(message, type = "info") {
+  const container = document.getElementById("toast-container");
+  if (!container) return;
+  const el = document.createElement("div");
+  el.className = `toast ${type}`;
+  el.textContent = message;
+  container.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transform = "translateY(8px)";
+    el.style.transition = "all 0.2s ease";
+    setTimeout(() => el.remove(), 200);
+  }, 3200);
+}
+
+/**
+ * Safely render basic markdown (**bold**, `code`, bullet lists, line breaks) without XSS risk.
+ */
+function renderSafeMessageHtml(rawText) {
+  const escaped = escapeHtml(rawText || "");
+  const lines = escaped.split(/\r?\n/);
+  const out = [];
+  let inList = false;
+
+  const formatInline = (line) =>
+    line
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^[-*]\s+/.test(trimmed)) {
+      if (!inList) {
+        out.push("<ul>");
+        inList = true;
+      }
+      out.push(`<li>${formatInline(trimmed.replace(/^[-*]\s+/, ""))}</li>`);
+    } else {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      if (trimmed) {
+        out.push(`<p>${formatInline(trimmed)}</p>`);
+      }
+    }
+  }
+  if (inList) out.push("</ul>");
+  return out.join("") || `<p>${escaped}</p>`;
+}
+
 function showAuthModal(message = "") {
   document.getElementById("auth-overlay").classList.remove("hidden");
   document.getElementById("user-profile-box").classList.add("hidden");
-  if (message) {
-    document.getElementById("auth-feedback").textContent = message;
-  }
+  const feedback = document.getElementById("auth-feedback");
+  feedback.textContent = message;
+  feedback.className = message ? "form-feedback err" : "form-feedback";
 }
 
 function hideAuthModal(user) {
   document.getElementById("auth-overlay").classList.add("hidden");
-  document.getElementById("auth-feedback").textContent = "";
+  const feedback = document.getElementById("auth-feedback");
+  feedback.textContent = "";
+  feedback.className = "form-feedback";
   if (user) {
     document.getElementById("user-display-name").textContent = user.full_name;
     document.getElementById("user-display-email").textContent = user.email;
+    const initials = user.full_name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0].toUpperCase())
+      .join("") || "SM";
+    document.getElementById("user-avatar").textContent = initials;
     document.getElementById("user-profile-box").classList.remove("hidden");
   }
 }
@@ -99,6 +166,14 @@ function hideBanner() {
   banner.className = "banner hidden";
 }
 
+function toggleMobileSidebar(open) {
+  const sidebar = document.getElementById("sidebar");
+  const backdrop = document.getElementById("sidebar-backdrop");
+  const shouldOpen = open !== undefined ? open : !sidebar.classList.contains("open");
+  sidebar.classList.toggle("open", shouldOpen);
+  backdrop.classList.toggle("hidden", !shouldOpen);
+}
+
 function switchPage(pageId) {
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.page === pageId);
@@ -109,11 +184,82 @@ function switchPage(pageId) {
   const meta = PAGE_META[pageId] || PAGE_META.overview;
   document.getElementById("page-title").textContent = meta.title;
   document.getElementById("page-subtitle").textContent = meta.subtitle;
-  document.getElementById("sidebar").classList.remove("open");
+  document.getElementById("breadcrumb-page").textContent = meta.title;
+  toggleMobileSidebar(false);
 
   if (pageId === "insights") loadInsights();
   if (pageId === "tickets") loadTickets();
   if (pageId === "analytics") loadAnalytics();
+  if (pageId === "chat") {
+    setTimeout(() => document.getElementById("chat-input").focus(), 40);
+  }
+}
+
+function renderOverviewTables() {
+  const q = (document.getElementById("overview-search")?.value || "").trim().toLowerCase();
+
+  const filteredProducts = cachedProducts.filter(
+    (p) =>
+      !q ||
+      p.id.toLowerCase().includes(q) ||
+      p.name.toLowerCase().includes(q) ||
+      p.category.toLowerCase().includes(q)
+  );
+  const prodBody = document.getElementById("overview-products-body");
+  if (filteredProducts.length === 0) {
+    prodBody.innerHTML = `<tr><td colspan="5" class="muted">No products match "${escapeHtml(q)}".</td></tr>`;
+  } else {
+    prodBody.innerHTML = filteredProducts
+      .map(
+        (p) => `
+      <tr>
+        <td><code>${escapeHtml(p.id)}</code></td>
+        <td><strong>${escapeHtml(p.name)}</strong><br><span class="muted">${escapeHtml(p.category)}</span></td>
+        <td class="mono">$${Number(p.price).toFixed(2)}</td>
+        <td>${
+          p.in_stock
+            ? `<span class="badge badge-ok">In Stock (${p.stock_count})</span>`
+            : `<span class="badge badge-danger">Out of Stock</span>`
+        }</td>
+        <td><button type="button" class="btn btn-secondary btn-sm ask-ai-btn" data-prompt="Tell me the price, specs, and availability of ${escapeHtml(p.name)}.">Ask AI</button></td>
+      </tr>`
+      )
+      .join("");
+  }
+
+  const filteredOrders = cachedOrders.filter(
+    (o) =>
+      !q ||
+      o.order_id.toLowerCase().includes(q) ||
+      o.customer_name.toLowerCase().includes(q) ||
+      o.product_name.toLowerCase().includes(q) ||
+      o.status.toLowerCase().includes(q)
+  );
+  const ordBody = document.getElementById("overview-orders-body");
+  if (filteredOrders.length === 0) {
+    ordBody.innerHTML = `<tr><td colspan="5" class="muted">No orders match "${escapeHtml(q)}".</td></tr>`;
+  } else {
+    ordBody.innerHTML = filteredOrders
+      .map(
+        (o) => `
+      <tr>
+        <td><code>${escapeHtml(o.order_id)}</code></td>
+        <td>${escapeHtml(o.customer_name)}<br><span class="muted">${escapeHtml(o.product_name)}</span></td>
+        <td><span class="badge ${o.status === "Delayed" || o.status === "Cancelled" ? "badge-danger" : "badge-ok"}">${escapeHtml(o.status)}</span></td>
+        <td class="mono">${escapeHtml(o.estimated_delivery || "N/A")}</td>
+        <td><button type="button" class="btn btn-secondary btn-sm ask-ai-btn" data-prompt="Check the status of order ${escapeHtml(o.order_id)}.">Track</button></td>
+      </tr>`
+      )
+      .join("");
+  }
+
+  document.querySelectorAll(".ask-ai-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchPage("chat");
+      document.getElementById("chat-input").value = btn.dataset.prompt;
+      document.getElementById("chat-input").focus();
+    });
+  });
 }
 
 async function loadHealthAndOverview() {
@@ -132,7 +278,7 @@ async function loadHealthAndOverview() {
     const providerLabel = health.provider === "gemini" ? "Gemini" : "Claude";
     dot.className = apiKeyConfigured ? "status-indicator ok" : "status-indicator";
     statusText.textContent = apiKeyConfigured ? `${providerLabel} API Connected` : "API Key Missing";
-    modelMeta.textContent = `Provider: ${providerLabel} | ${health.model}`;
+    modelMeta.textContent = `${providerLabel} · ${health.model}`;
 
     if (!apiKeyConfigured) {
       showBanner(
@@ -148,35 +294,9 @@ async function loadHealthAndOverview() {
     document.getElementById("kpi-tickets").textContent = health.tickets_count;
     document.getElementById("kpi-sessions").textContent = health.active_sessions;
 
-    const prodBody = document.getElementById("overview-products-body");
-    prodBody.innerHTML = prodRes.products
-      .map(
-        (p) => `
-      <tr>
-        <td><code>${escapeHtml(p.id)}</code></td>
-        <td><strong>${escapeHtml(p.name)}</strong><br><span class="muted">${escapeHtml(p.category)}</span></td>
-        <td>$${Number(p.price).toFixed(2)}</td>
-        <td>${
-          p.in_stock
-            ? `<span class="badge badge-ok">In Stock (${p.stock_count})</span>`
-            : `<span class="badge badge-danger">Out of Stock</span>`
-        }</td>
-      </tr>`
-      )
-      .join("");
-
-    const ordBody = document.getElementById("overview-orders-body");
-    ordBody.innerHTML = ordRes.orders
-      .map(
-        (o) => `
-      <tr>
-        <td><code>${escapeHtml(o.order_id)}</code></td>
-        <td>${escapeHtml(o.customer_name)}<br><span class="muted">${escapeHtml(o.product_name)}</span></td>
-        <td><span class="badge ${o.status === "Delayed" || o.status === "Cancelled" ? "badge-danger" : "badge-ok"}">${escapeHtml(o.status)}</span></td>
-        <td>${escapeHtml(o.estimated_delivery || "N/A")}</td>
-      </tr>`
-      )
-      .join("");
+    cachedProducts = prodRes.products || [];
+    cachedOrders = ordRes.orders || [];
+    renderOverviewTables();
   } catch (err) {
     dot.className = "status-indicator err";
     statusText.textContent = "Backend Offline";
@@ -184,14 +304,39 @@ async function loadHealthAndOverview() {
   }
 }
 
-function appendChatMessage(role, text) {
+function appendChatMessage(role, text, isLoading = false) {
   const container = document.getElementById("chat-messages");
   const wrapper = document.createElement("div");
   wrapper.className = `msg msg-${role}`;
+
   const bubble = document.createElement("div");
   bubble.className = "msg-bubble";
-  bubble.textContent = text;
+
+  if (isLoading) {
+    bubble.innerHTML = `<div class="typing-dots" aria-label="Thinking"><span></span><span></span><span></span></div>`;
+  } else if (role === "assistant") {
+    bubble.innerHTML = renderSafeMessageHtml(text);
+  } else {
+    bubble.textContent = text;
+  }
+
   wrapper.appendChild(bubble);
+
+  if (role === "assistant" && !isLoading) {
+    const actions = document.createElement("div");
+    actions.className = "msg-actions";
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "msg-copy-btn";
+    copyBtn.textContent = "Copy response";
+    copyBtn.addEventListener("click", () => {
+      navigator.clipboard?.writeText(text);
+      showToast("Response copied to clipboard", "ok");
+    });
+    actions.appendChild(copyBtn);
+    wrapper.appendChild(actions);
+  }
+
   container.appendChild(wrapper);
   container.scrollTop = container.scrollHeight;
   return wrapper;
@@ -199,14 +344,20 @@ function appendChatMessage(role, text) {
 
 function updateInspector(data) {
   document.getElementById("inspector-intent").textContent = data.detected_intent || "--";
-  document.getElementById("inspector-escalated").textContent = data.escalated ? "Yes (Human Handoff)" : "No";
+  const escEl = document.getElementById("inspector-escalated");
+  escEl.textContent = data.escalated ? "Yes (Human)" : "No";
+  escEl.style.color = data.escalated ? "var(--danger)" : "";
+
   const inTok = data.usage?.input_tokens || 0;
   const outTok = data.usage?.output_tokens || 0;
   document.getElementById("inspector-tokens").textContent = `${inTok} / ${outTok}`;
 
   const toolsEl = document.getElementById("inspector-tools");
   if (!data.tools_used || data.tools_used.length === 0) {
-    toolsEl.innerHTML = `<p class="muted">No backend tools were invoked for this turn.</p>`;
+    toolsEl.innerHTML = `
+      <div class="empty-state">
+        <p class="muted">No backend tools were invoked for this turn.</p>
+      </div>`;
     return;
   }
 
@@ -214,10 +365,12 @@ function updateInspector(data) {
     .map(
       (t) => `
     <div class="tool-card">
-      <div>
-        <strong>${escapeHtml(t.tool_name)}</strong>
-        <span class="badge ${t.success ? "badge-ok" : "badge-danger"}">${t.success ? "Success" : "Failed"}</span>
-        <span class="muted">(${t.duration_ms} ms)</span>
+      <div class="tool-card-head">
+        <strong class="mono">${escapeHtml(t.tool_name)}</strong>
+        <div>
+          <span class="badge ${t.success ? "badge-ok" : "badge-danger"}">${t.success ? "Success" : "Failed"}</span>
+          <span class="muted mono">${t.duration_ms}ms</span>
+        </div>
       </div>
       <pre>${escapeHtml(JSON.stringify({ arguments: t.arguments, result: t.result }, null, 2))}</pre>
     </div>`
@@ -232,7 +385,7 @@ async function sendChatMessage(message) {
   input.value = "";
   sendBtn.disabled = true;
 
-  const loadingBubble = appendChatMessage("assistant", "SalesMate is thinking...");
+  const loadingWrapper = appendChatMessage("assistant", "", true);
 
   try {
     const data = await apiFetch("/chat", {
@@ -241,11 +394,14 @@ async function sendChatMessage(message) {
     });
     currentSessionId = data.session_id;
     document.getElementById("chat-session-badge").textContent = `Session: ${currentSessionId}`;
-    loadingBubble.querySelector(".msg-bubble").textContent = data.reply;
+    loadingWrapper.remove();
+    appendChatMessage("assistant", data.reply);
     updateInspector(data);
     loadHealthAndOverview();
   } catch (err) {
-    loadingBubble.querySelector(".msg-bubble").textContent = `Error: ${err.message}`;
+    loadingWrapper.remove();
+    appendChatMessage("assistant", `Error: ${err.message}`);
+    showToast(err.message, "err");
   } finally {
     sendBtn.disabled = false;
     input.focus();
@@ -265,7 +421,7 @@ async function loadInsights() {
         (c) => `
       <tr>
         <td><code>${escapeHtml(c.customer_id)}</code></td>
-        <td><strong>${escapeHtml(c.name)}</strong><br><span class="muted">${escapeHtml(c.email)} | ${escapeHtml(c.phone)}</span></td>
+        <td><strong>${escapeHtml(c.name)}</strong><br><span class="muted">${escapeHtml(c.email)} &middot; ${escapeHtml(c.phone)}</span></td>
         <td>${escapeHtml(c.requirement)}</td>
         <td>${c.is_sample ? `<span class="badge badge-demo">Sample Data</span>` : `<span class="badge badge-ok">Captured Live</span>`}</td>
       </tr>`
@@ -281,8 +437,8 @@ async function loadInsights() {
           (s) => `
         <tr>
           <td><code>${escapeHtml(s.session_id)}</code></td>
-          <td>${s.turn_count}</td>
-          <td>${escapeHtml(s.last_intent)}</td>
+          <td class="mono">${s.turn_count}</td>
+          <td><span class="badge badge-live">${escapeHtml(s.last_intent)}</span></td>
           <td><button class="btn btn-secondary btn-sm clear-session-btn" data-session-id="${escapeHtml(s.session_id)}">Clear</button></td>
         </tr>`
         )
@@ -298,26 +454,43 @@ async function loadInsights() {
 
 async function clearSessionById(sid) {
   await apiFetch(`/api/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
+  showToast(`Cleared session ${sid}`, "ok");
   loadInsights();
   loadHealthAndOverview();
+}
+
+function renderTicketsTable() {
+  const tbody = document.getElementById("tickets-body");
+  const filtered = cachedTickets.filter((t) => {
+    if (ticketFilter === "escalated") return Boolean(t.escalated);
+    if (ticketFilter === "high") return t.priority === "high" || t.priority === "urgent";
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">No tickets match the selected filter.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filtered
+    .map(
+      (t) => `
+    <tr>
+      <td><code>${escapeHtml(t.ticket_id)}</code></td>
+      <td><strong>${escapeHtml(t.customer_name)}</strong></td>
+      <td>${escapeHtml(t.issue_description)}</td>
+      <td><span class="badge ${t.priority === "high" || t.priority === "urgent" ? "badge-danger" : "badge-live"}">${escapeHtml(t.priority)}</span></td>
+      <td>${escapeHtml(t.status)}${t.escalated ? ' <span class="badge badge-danger">Escalated</span>' : ""}</td>
+    </tr>`
+    )
+    .join("");
 }
 
 async function loadTickets() {
   try {
     const res = await apiFetch("/api/tickets");
-    const tbody = document.getElementById("tickets-body");
-    tbody.innerHTML = res.tickets
-      .map(
-        (t) => `
-      <tr>
-        <td><code>${escapeHtml(t.ticket_id)}</code></td>
-        <td>${escapeHtml(t.customer_name)}</td>
-        <td>${escapeHtml(t.issue_description)}</td>
-        <td><span class="badge ${t.priority === "high" || t.priority === "urgent" ? "badge-danger" : "badge-live"}">${escapeHtml(t.priority)}</span></td>
-        <td>${escapeHtml(t.status)}${t.escalated ? ' <span class="badge badge-danger">Escalated</span>' : ""}</td>
-      </tr>`
-      )
-      .join("");
+    cachedTickets = res.tickets || [];
+    renderTicketsTable();
   } catch (err) {
     showBanner(`Failed to load tickets: ${err.message}`, "error");
   }
@@ -359,15 +532,14 @@ function renderLabComparison(report) {
         (key) => `
       <tr>
         <td><code>${escapeHtml(key)}</code></td>
-        <td>${b.checks[key] ? "Pass" : "Missing"}</td>
-        <td>${i.checks[key] ? "Pass" : "Missing"}</td>
+        <td><span class="badge ${b.checks[key] ? "badge-ok" : "badge-danger"}">${b.checks[key] ? "Pass" : "Missing"}</span></td>
+        <td><span class="badge ${i.checks[key] ? "badge-ok" : "badge-danger"}">${i.checks[key] ? "Pass" : "Missing"}</span></td>
       </tr>`
       )
       .join("");
 
     area.innerHTML = `
       <div class="banner warn">${escapeHtml(report.note)}</div>
-      <h4>Deterministic Prompt Structure Comparison</h4>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Prompt Engineering Criterion</th><th>Basic Prompt</th><th>Improved Prompt</th></tr></thead>
@@ -380,41 +552,50 @@ function renderLabComparison(report) {
   const sBasic = report.summary.basic;
   const sImp = report.summary.improved;
 
+  const compareCards = [
+    ["Overall Score", sBasic.avg_overall_score, sImp.avg_overall_score],
+    ["Keyword Accuracy", sBasic.avg_accuracy_score, sImp.avg_accuracy_score],
+    ["Tool & Guardrails", sBasic.avg_instruction_following, sImp.avg_instruction_following],
+    ["Relevance & Clarity", sBasic.avg_relevance_clarity, sImp.avg_relevance_clarity],
+  ]
+    .map(
+      ([label, bv, iv]) => `
+    <div class="compare-stat">
+      <div class="compare-stat-title">${escapeHtml(label)}</div>
+      <div class="compare-bars">
+        <div>Basic: <strong class="mono">${bv}%</strong>
+          <div class="bar-track"><div class="bar-fill" style="width:${bv}%;background:#94a3b8"></div></div>
+        </div>
+        <div>Improved: <strong class="mono">${iv}%</strong>
+          <div class="bar-track"><div class="bar-fill" style="width:${iv}%"></div></div>
+        </div>
+      </div>
+    </div>`
+    )
+    .join("");
+
   const caseRows = report.results
     .map(
       (r) => `
     <tr>
       <td><strong>${escapeHtml(r.id)}</strong><br><span class="muted">${escapeHtml(r.scenario)}</span></td>
       <td>
-        <div><strong>Score: ${r.basic.metrics.overall_score}%</strong> | Tools: ${escapeHtml((r.basic.metrics.actual_tools || []).join(", ") || "None")} | Risk: ${escapeHtml(r.basic.metrics.hallucination_risk)}</div>
-        <div class="muted">${escapeHtml(r.basic.reply)}</div>
+        <div><span class="badge badge-live">${r.basic.metrics.overall_score}%</span> <span class="muted mono">Tools: ${escapeHtml((r.basic.metrics.actual_tools || []).join(", ") || "None")}</span></div>
+        <div class="muted" style="margin-top:6px;">${escapeHtml(r.basic.reply)}</div>
       </td>
       <td>
-        <div><strong>Score: ${r.improved.metrics.overall_score}%</strong> | Tools: ${escapeHtml((r.improved.metrics.actual_tools || []).join(", ") || "None")} | Risk: ${escapeHtml(r.improved.metrics.hallucination_risk)}</div>
-        <div class="muted">${escapeHtml(r.improved.reply)}</div>
+        <div><span class="badge badge-ok">${r.improved.metrics.overall_score}%</span> <span class="muted mono">Tools: ${escapeHtml((r.improved.metrics.actual_tools || []).join(", ") || "None")}</span></div>
+        <div class="muted" style="margin-top:6px;">${escapeHtml(r.improved.reply)}</div>
       </td>
     </tr>`
     )
     .join("");
 
   area.innerHTML = `
-    <p class="muted" style="margin-bottom:10px;">
-      Model: <code>${escapeHtml(report.model)}</code> | Cases: ${report.cases_evaluated} | Executed: ${escapeHtml(report.executed_at)}
+    <p class="muted" style="margin-top:6px;">
+      Model: <code>${escapeHtml(report.model)}</code> &middot; Cases: <strong>${report.cases_evaluated}</strong> &middot; Executed: <span class="mono">${escapeHtml(report.executed_at)}</span>
     </p>
-    <div class="table-wrap" style="margin-bottom:14px;">
-      <table>
-        <thead>
-          <tr><th>Metric</th><th>Basic Prompt</th><th>Improved Prompt</th></tr>
-        </thead>
-        <tbody>
-          <tr><td>Average Overall Score</td><td>${sBasic.avg_overall_score}%</td><td><strong>${sImp.avg_overall_score}%</strong></td></tr>
-          <tr><td>Objective Keyword Accuracy</td><td>${sBasic.avg_accuracy_score}%</td><td><strong>${sImp.avg_accuracy_score}%</strong></td></tr>
-          <tr><td>Instruction &amp; Tool Following</td><td>${sBasic.avg_instruction_following}%</td><td><strong>${sImp.avg_instruction_following}%</strong></td></tr>
-          <tr><td>Relevance &amp; Clarity</td><td>${sBasic.avg_relevance_clarity}%</td><td><strong>${sImp.avg_relevance_clarity}%</strong></td></tr>
-          <tr><td>High Hallucination Cases</td><td>${sBasic.high_hallucination_cases}</td><td>${sImp.high_hallucination_cases}</td></tr>
-        </tbody>
-      </table>
-    </div>
+    <div class="compare-chart">${compareCards}</div>
     <div class="table-wrap">
       <table>
         <thead><tr><th>Scenario</th><th>Basic Prompt Output</th><th>Improved Prompt Output</th></tr></thead>
@@ -429,7 +610,13 @@ async function runLabComparison(mode) {
   const selectedIds = Array.from(select.selectedOptions).map((opt) => opt.value);
   const customInput = document.getElementById("lab-custom-input").value.trim() || null;
 
-  statusEl.textContent = mode === "live_claude" ? "Running live AI prompt comparison..." : "Running deterministic audit...";
+  const detBtn = document.getElementById("run-det-eval-btn");
+  const liveBtn = document.getElementById("run-live-eval-btn");
+  detBtn.disabled = true;
+  liveBtn.disabled = true;
+
+  statusEl.className = "form-feedback";
+  statusEl.textContent = mode === "live_claude" ? "Running live AI prompt comparison (may take 15-30s)..." : "Running deterministic audit...";
 
   try {
     const report = await apiFetch("/api/prompts/compare", {
@@ -440,10 +627,17 @@ async function runLabComparison(mode) {
         mode,
       }),
     });
+    statusEl.className = "form-feedback ok";
     statusEl.textContent = "Comparison complete.";
+    showToast("Prompt evaluation complete", "ok");
     renderLabComparison(report);
   } catch (err) {
+    statusEl.className = "form-feedback err";
     statusEl.textContent = `Error: ${err.message}`;
+    showToast(err.message, "err");
+  } finally {
+    detBtn.disabled = false;
+    liveBtn.disabled = false;
   }
 }
 
@@ -451,7 +645,7 @@ function renderBarChart(containerId, countsObj, emptyText) {
   const container = document.getElementById(containerId);
   const entries = Object.entries(countsObj || {});
   if (entries.length === 0) {
-    container.innerHTML = `<p class="muted">${escapeHtml(emptyText)}</p>`;
+    container.innerHTML = `<div class="empty-state"><p class="muted">${escapeHtml(emptyText)}</p></div>`;
     return;
   }
   const maxVal = Math.max(1, ...entries.map(([, v]) => v));
@@ -461,7 +655,7 @@ function renderBarChart(containerId, countsObj, emptyText) {
     <div class="bar-row">
       <span>${escapeHtml(label)}</span>
       <div class="bar-track"><div class="bar-fill" style="width:${Math.round((count / maxVal) * 100)}%"></div></div>
-      <strong>${count}</strong>
+      <strong class="mono">${count}</strong>
     </div>`
     )
     .join("");
@@ -475,6 +669,16 @@ async function loadAnalytics() {
     document.getElementById("ana-escalations").textContent = data.escalations;
     document.getElementById("ana-errors").textContent = data.api_errors + data.tool_failures;
 
+    const totalTok = (data.total_input_tokens || 0) + (data.total_output_tokens || 0);
+    document.getElementById("ana-token-total").textContent = `${totalTok.toLocaleString()} total tokens`;
+    renderBarChart(
+      "token-chart",
+      totalTok > 0
+        ? { "Input Tokens": data.total_input_tokens || 0, "Output Tokens": data.total_output_tokens || 0 }
+        : {},
+      "Send a message in AI Chat to record live input and output tokens."
+    );
+
     renderBarChart("intent-chart", data.intent_counts, "No chat intents recorded yet.");
     renderBarChart("tool-chart", data.tool_counts, "No tool calls recorded yet.");
   } catch (err) {
@@ -486,11 +690,20 @@ function switchAuthTab(mode) {
   authMode = mode;
   document.getElementById("tab-login").classList.toggle("active", mode === "login");
   document.getElementById("tab-register").classList.toggle("active", mode === "register");
+  document.getElementById("tab-login").setAttribute("aria-selected", String(mode === "login"));
+  document.getElementById("tab-register").setAttribute("aria-selected", String(mode === "register"));
   const isReg = mode === "register";
   document.getElementById("auth-name-label").classList.toggle("hidden", !isReg);
   document.getElementById("auth-name").required = isReg;
   document.getElementById("auth-submit-btn").textContent = isReg ? "Create Account" : "Sign In";
   document.getElementById("auth-feedback").textContent = "";
+}
+
+function loadAllDashboardData() {
+  loadHealthAndOverview();
+  loadTickets();
+  loadPromptLab();
+  loadAnalytics();
 }
 
 async function initializeAppSession() {
@@ -513,13 +726,6 @@ async function initializeAppSession() {
   }
 }
 
-function loadAllDashboardData() {
-  loadHealthAndOverview();
-  loadTickets();
-  loadPromptLab();
-  loadAnalytics();
-}
-
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("chat-session-badge").textContent = `Session: ${currentSessionId}`;
 
@@ -536,6 +742,9 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("auth-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const feedback = document.getElementById("auth-feedback");
+    const submitBtn = document.getElementById("auth-submit-btn");
+    submitBtn.disabled = true;
+    feedback.className = "form-feedback";
     feedback.textContent = "Authenticating...";
     try {
       const email = document.getElementById("auth-email").value.trim();
@@ -553,9 +762,13 @@ document.addEventListener("DOMContentLoaded", () => {
       setAuthToken(res.access_token);
       hideAuthModal(res.user);
       e.target.reset();
+      showToast(`Signed in as ${res.user.full_name}`, "ok");
       loadAllDashboardData();
     } catch (err) {
-      feedback.textContent = `Error: ${err.message}`;
+      feedback.className = "form-feedback err";
+      feedback.textContent = err.message;
+    } finally {
+      submitBtn.disabled = false;
     }
   });
 
@@ -569,6 +782,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("logout-btn").addEventListener("click", async () => {
     await apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     setAuthToken("");
+    showToast("Signed out", "info");
     showAuthModal("Signed out safely.");
   });
 
@@ -580,15 +794,27 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.addEventListener("click", () => switchPage(btn.dataset.jump));
   });
 
-  document.getElementById("mobile-menu-btn").addEventListener("click", () => {
-    document.getElementById("sidebar").classList.toggle("open");
+  document.getElementById("mobile-menu-btn").addEventListener("click", () => toggleMobileSidebar());
+  document.getElementById("sidebar-backdrop").addEventListener("click", () => toggleMobileSidebar(false));
+
+  // Keyboard shortcuts 1-6 when not typing in inputs
+  document.addEventListener("keydown", (e) => {
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+    if (!document.getElementById("auth-overlay").classList.contains("hidden")) return;
+    const idx = Number(e.key) - 1;
+    if (idx >= 0 && idx < PAGE_ORDER.length && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      switchPage(PAGE_ORDER[idx]);
+    }
   });
+
+  document.getElementById("overview-search")?.addEventListener("input", renderOverviewTables);
 
   document.getElementById("refresh-all-btn").addEventListener("click", () => {
     loadHealthAndOverview();
     loadTickets();
     loadInsights();
     loadAnalytics();
+    showToast("Dashboard data refreshed", "ok");
   });
 
   document.getElementById("chat-form").addEventListener("submit", (e) => {
@@ -597,7 +823,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (val) sendChatMessage(val);
   });
 
-  document.querySelectorAll(".chip").forEach((chip) => {
+  document.querySelectorAll(".quick-prompts .chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       document.getElementById("chat-input").value = chip.dataset.prompt;
       document.getElementById("chat-input").focus();
@@ -610,15 +836,26 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("chat-session-badge").textContent = `Session: ${currentSessionId}`;
     document.getElementById("chat-messages").innerHTML = `
       <div class="msg msg-assistant">
-        <div class="msg-bubble">New session started. How can I assist you?</div>
+        <div class="msg-bubble"><p>New session started. How can I assist you today?</p></div>
       </div>`;
     updateInspector({ detected_intent: "--", escalated: false, usage: {}, tools_used: [] });
     loadHealthAndOverview();
+    showToast("Started a fresh conversation session", "info");
+  });
+
+  document.querySelectorAll(".filter-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      ticketFilter = btn.dataset.ticketFilter;
+      document.querySelectorAll(".filter-pill").forEach((b) => b.classList.toggle("active", b === btn));
+      renderTicketsTable();
+    });
   });
 
   document.getElementById("ticket-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const feedback = document.getElementById("ticket-feedback");
+    const submitBtn = document.getElementById("ticket-submit-btn");
+    submitBtn.disabled = true;
     try {
       const res = await apiFetch("/api/tickets", {
         method: "POST",
@@ -628,13 +865,38 @@ document.addEventListener("DOMContentLoaded", () => {
           issue_description: document.getElementById("ticket-desc").value.trim(),
         }),
       });
+      feedback.className = "form-feedback ok";
       feedback.textContent = `Created ticket ${res.ticket.ticket_id} successfully.`;
+      showToast(`Ticket ${res.ticket.ticket_id} created`, "ok");
       e.target.reset();
       loadTickets();
       loadHealthAndOverview();
     } catch (err) {
+      feedback.className = "form-feedback err";
       feedback.textContent = `Error: ${err.message}`;
+      showToast(err.message, "err");
+    } finally {
+      submitBtn.disabled = false;
     }
+  });
+
+  document.querySelectorAll(".copy-prompt-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const text = document.getElementById(btn.dataset.target)?.textContent || "";
+      navigator.clipboard?.writeText(text);
+      showToast("Prompt copied to clipboard", "ok");
+    });
+  });
+
+  document.querySelectorAll(".preset-bar .chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ids = new Set((btn.dataset.preset || "").split(",").filter(Boolean));
+      const select = document.getElementById("lab-case-select");
+      Array.from(select.options).forEach((opt) => {
+        opt.selected = ids.has(opt.value);
+      });
+      showToast(ids.size ? `Selected ${ids.size} preset cases` : "Cleared selection (defaults to Core 3)", "info");
+    });
   });
 
   document.getElementById("run-det-eval-btn").addEventListener("click", () => runLabComparison("deterministic_preview"));
