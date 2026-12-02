@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -25,10 +29,14 @@ class DatabaseManager:
         self.products_path = self.data_dir / "products.json"
         self.orders_path = self.data_dir / "orders.json"
         self.tickets_path = self.data_dir / "tickets.json"
+        self.users_path = self.data_dir / "users.json"
 
         self._products: list[dict[str, Any]] = self._load_json(self.products_path, [])
         self._orders: list[dict[str, Any]] = self._load_json(self.orders_path, [])
         self._tickets: list[dict[str, Any]] = self._load_json(self.tickets_path, [])
+        self._users: list[dict[str, Any]] = self._load_json(self.users_path, [])
+        self._auth_tokens: dict[str, dict[str, Any]] = {}
+        self._ensure_demo_user()
 
         # Session memory: session_id -> list of {role, content}
         self._sessions: dict[str, list[dict[str, Any]]] = {}
@@ -311,3 +319,107 @@ class DatabaseManager:
                 "customers_captured": len([c for c in self._customers if not c.get("is_sample")]),
                 "sample_customers_count": len([c for c in self._customers if c.get("is_sample")]),
             }
+
+    # ---- Authentication (Salted PBKDF2-SHA256 + Session Tokens) ----
+    @staticmethod
+    def _hash_password(password: str, salt: str) -> str:
+        digest = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            salt.encode("utf-8"),
+            120_000,
+        )
+        return digest.hex()
+
+    def _save_users(self) -> None:
+        self.users_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.users_path.open("w", encoding="utf-8") as f:
+            json.dump(self._users, f, indent=2)
+
+    def _ensure_demo_user(self) -> None:
+        with self._lock:
+            demo_email = settings.demo_user_email.strip().lower()
+            if any(u.get("email") == demo_email for u in self._users):
+                return
+            salt = secrets.token_hex(16)
+            self._users.append(
+                {
+                    "user_id": "USR-DEMO-01",
+                    "full_name": "QA Demo Reviewer",
+                    "email": demo_email,
+                    "role": "reviewer",
+                    "is_demo": True,
+                    "salt": salt,
+                    "password_hash": self._hash_password(settings.demo_user_password, salt),
+                    "created_at": _utc_now_iso(),
+                }
+            )
+            self._save_users()
+
+    @staticmethod
+    def _public_user(user: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "user_id": user["user_id"],
+            "full_name": user["full_name"],
+            "email": user["email"],
+            "role": user.get("role", "user"),
+            "is_demo": bool(user.get("is_demo", False)),
+        }
+
+    def register_user(self, full_name: str, email: str, password: str) -> dict[str, Any]:
+        cleaned_email = email.strip().lower()
+        with self._lock:
+            if any(u.get("email") == cleaned_email for u in self._users):
+                raise ValueError("EMAIL_EXISTS")
+            salt = secrets.token_hex(16)
+            user = {
+                "user_id": f"USR-{len(self._users) + 1:04d}",
+                "full_name": full_name.strip(),
+                "email": cleaned_email,
+                "role": "user",
+                "is_demo": False,
+                "salt": salt,
+                "password_hash": self._hash_password(password, salt),
+                "created_at": _utc_now_iso(),
+            }
+            self._users.append(user)
+            self._save_users()
+            return self._public_user(user)
+
+    def authenticate_user(self, email: str, password: str) -> Optional[dict[str, Any]]:
+        cleaned_email = email.strip().lower()
+        with self._lock:
+            user = next((u for u in self._users if u.get("email") == cleaned_email), None)
+            if not user:
+                return None
+            expected_hash = user.get("password_hash", "")
+            actual_hash = self._hash_password(password, user.get("salt", ""))
+            if not hmac.compare_digest(expected_hash, actual_hash):
+                return None
+            return self._public_user(user)
+
+    def create_auth_token(self, user: dict[str, Any], ttl_seconds: int = 28800) -> tuple[str, int]:
+        token = secrets.token_urlsafe(32)
+        expires_at = time.time() + ttl_seconds
+        with self._lock:
+            self._auth_tokens[token] = {
+                "user": dict(user),
+                "expires_at": expires_at,
+            }
+        return token, ttl_seconds
+
+    def verify_auth_token(self, token: str) -> Optional[dict[str, Any]]:
+        if not token:
+            return None
+        with self._lock:
+            entry = self._auth_tokens.get(token)
+            if not entry:
+                return None
+            if time.time() > entry["expires_at"]:
+                self._auth_tokens.pop(token, None)
+                return None
+            return dict(entry["user"])
+
+    def revoke_auth_token(self, token: str) -> bool:
+        with self._lock:
+            return self._auth_tokens.pop(token, None) is not None

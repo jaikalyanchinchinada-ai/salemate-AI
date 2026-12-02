@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 ALLOWED_INTENTS = {
@@ -66,10 +69,61 @@ class HealthResponse(BaseModel):
     api_key_configured: bool
     provider: str = "anthropic"
     model: str
+    auth_required: bool = True
     active_sessions: int
     products_count: int
     orders_count: int
     tickets_count: int
+
+
+class AuthRegisterRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=80)
+    email: str = Field(..., min_length=5, max_length=120)
+    password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("full_name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Full name must be at least 2 characters.")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def clean_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not _EMAIL_RE.match(cleaned):
+            raise ValueError("Please enter a valid email address (e.g. name@gmail.com).")
+        return cleaned
+
+
+class AuthLoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=120)
+    password: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("email")
+    @classmethod
+    def clean_login_email(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not _EMAIL_RE.match(cleaned):
+            raise ValueError("Please enter a valid email address.")
+        return cleaned
+
+
+class AuthUserInfo(BaseModel):
+    user_id: str
+    full_name: str
+    email: str
+    role: str = "user"
+    is_demo: bool = False
+
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in_seconds: int
+    user: AuthUserInfo
 
 
 class TicketCreateRequest(BaseModel):

@@ -29,6 +29,8 @@ const PAGE_META = {
 
 let currentSessionId = `sess-${Math.random().toString(36).slice(2, 10)}`;
 let apiKeyConfigured = false;
+let authToken = sessionStorage.getItem("salesmate_token") || "";
+let authMode = "login";
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -39,12 +41,47 @@ function escapeHtml(str) {
     .replaceAll("'", "&#39;");
 }
 
+function showAuthModal(message = "") {
+  document.getElementById("auth-overlay").classList.remove("hidden");
+  document.getElementById("user-profile-box").classList.add("hidden");
+  if (message) {
+    document.getElementById("auth-feedback").textContent = message;
+  }
+}
+
+function hideAuthModal(user) {
+  document.getElementById("auth-overlay").classList.add("hidden");
+  document.getElementById("auth-feedback").textContent = "";
+  if (user) {
+    document.getElementById("user-display-name").textContent = user.full_name;
+    document.getElementById("user-display-email").textContent = user.email;
+    document.getElementById("user-profile-box").classList.remove("hidden");
+  }
+}
+
+function setAuthToken(token) {
+  authToken = token || "";
+  if (authToken) {
+    sessionStorage.setItem("salesmate_token", authToken);
+  } else {
+    sessionStorage.removeItem("salesmate_token");
+  }
+}
+
 async function apiFetch(path, options = {}) {
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: { "Content-Type": "application/json" },
     ...options,
+    headers,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !path.startsWith("/api/auth/login") && !path.startsWith("/api/auth/register")) {
+    setAuthToken("");
+    showAuthModal("Your session expired or requires sign-in.");
+  }
   if (!res.ok) {
     throw new Error(data.detail || data.error || `HTTP ${res.status}`);
   }
@@ -246,21 +283,24 @@ async function loadInsights() {
           <td><code>${escapeHtml(s.session_id)}</code></td>
           <td>${s.turn_count}</td>
           <td>${escapeHtml(s.last_intent)}</td>
-          <td><button class="btn btn-secondary btn-sm" onclick="clearSessionById('${escapeHtml(s.session_id)}')">Clear</button></td>
+          <td><button class="btn btn-secondary btn-sm clear-session-btn" data-session-id="${escapeHtml(s.session_id)}">Clear</button></td>
         </tr>`
         )
         .join("");
+      sessBody.querySelectorAll(".clear-session-btn").forEach((btn) => {
+        btn.addEventListener("click", () => clearSessionById(btn.dataset.sessionId));
+      });
     }
   } catch (err) {
     showBanner(`Failed to load insights: ${err.message}`, "error");
   }
 }
 
-window.clearSessionById = async function (sid) {
+async function clearSessionById(sid) {
   await apiFetch(`/api/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
   loadInsights();
   loadHealthAndOverview();
-};
+}
 
 async function loadTickets() {
   try {
@@ -442,8 +482,95 @@ async function loadAnalytics() {
   }
 }
 
+function switchAuthTab(mode) {
+  authMode = mode;
+  document.getElementById("tab-login").classList.toggle("active", mode === "login");
+  document.getElementById("tab-register").classList.toggle("active", mode === "register");
+  const isReg = mode === "register";
+  document.getElementById("auth-name-label").classList.toggle("hidden", !isReg);
+  document.getElementById("auth-name").required = isReg;
+  document.getElementById("auth-submit-btn").textContent = isReg ? "Create Account" : "Sign In";
+  document.getElementById("auth-feedback").textContent = "";
+}
+
+async function initializeAppSession() {
+  try {
+    const health = await apiFetch("/health");
+    if (!health.auth_required) {
+      hideAuthModal(null);
+      loadAllDashboardData();
+      return;
+    }
+    if (!authToken) {
+      showAuthModal();
+      return;
+    }
+    const me = await apiFetch("/api/auth/me");
+    hideAuthModal(me);
+    loadAllDashboardData();
+  } catch (err) {
+    showAuthModal();
+  }
+}
+
+function loadAllDashboardData() {
+  loadHealthAndOverview();
+  loadTickets();
+  loadPromptLab();
+  loadAnalytics();
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("chat-session-badge").textContent = `Session: ${currentSessionId}`;
+
+  document.getElementById("tab-login").addEventListener("click", () => switchAuthTab("login"));
+  document.getElementById("tab-register").addEventListener("click", () => switchAuthTab("register"));
+
+  document.getElementById("toggle-password-btn").addEventListener("click", (e) => {
+    const pwd = document.getElementById("auth-password");
+    const show = pwd.type === "password";
+    pwd.type = show ? "text" : "password";
+    e.target.textContent = show ? "Hide" : "Show";
+  });
+
+  document.getElementById("auth-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const feedback = document.getElementById("auth-feedback");
+    feedback.textContent = "Authenticating...";
+    try {
+      const email = document.getElementById("auth-email").value.trim();
+      const password = document.getElementById("auth-password").value;
+      const endpoint = authMode === "register" ? "/api/auth/register" : "/api/auth/login";
+      const body =
+        authMode === "register"
+          ? { full_name: document.getElementById("auth-name").value.trim(), email, password }
+          : { email, password };
+
+      const res = await apiFetch(endpoint, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      setAuthToken(res.access_token);
+      hideAuthModal(res.user);
+      e.target.reset();
+      loadAllDashboardData();
+    } catch (err) {
+      feedback.textContent = `Error: ${err.message}`;
+    }
+  });
+
+  document.getElementById("fill-demo-btn").addEventListener("click", () => {
+    switchAuthTab("login");
+    document.getElementById("auth-email").value = "demo.reviewer@gmail.com";
+    document.getElementById("auth-password").value = "SalesMate#2026";
+    document.getElementById("auth-form").requestSubmit();
+  });
+
+  document.getElementById("logout-btn").addEventListener("click", async () => {
+    await apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    setAuthToken("");
+    showAuthModal("Signed out safely.");
+  });
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => switchPage(btn.dataset.page));
@@ -513,8 +640,5 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("run-det-eval-btn").addEventListener("click", () => runLabComparison("deterministic_preview"));
   document.getElementById("run-live-eval-btn").addEventListener("click", () => runLabComparison("live_claude"));
 
-  loadHealthAndOverview();
-  loadTickets();
-  loadPromptLab();
-  loadAnalytics();
+  initializeAppSession();
 });

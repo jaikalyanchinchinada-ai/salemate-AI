@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -16,6 +16,10 @@ from backend.config import settings
 from backend.database import DatabaseManager
 from backend.prompts import PROMPT_LIBRARY
 from backend.schemas import (
+    AuthLoginRequest,
+    AuthRegisterRequest,
+    AuthResponse,
+    AuthUserInfo,
     ChatRequest,
     ChatResponse,
     HealthResponse,
@@ -40,7 +44,7 @@ app.add_middleware(
     allow_origins=["*"],
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 db = DatabaseManager()
@@ -74,6 +78,34 @@ async def serve_dashboard() -> FileResponse:
     return FileResponse(index_path)
 
 
+def _extract_bearer_token(authorization: Optional[str]) -> str:
+    if not authorization:
+        return ""
+    parts = authorization.strip().split(" ", 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        return parts[1].strip()
+    return ""
+
+
+def require_auth(authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
+    if not settings.auth_required:
+        return {
+            "user_id": "USR-GUEST",
+            "full_name": "Guest Reviewer",
+            "email": "guest@salesmate.local",
+            "role": "reviewer",
+            "is_demo": True,
+        }
+    token = _extract_bearer_token(authorization)
+    user = db.verify_auth_token(token)
+    if not user:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required. Please sign in with your email and password.",
+        )
+    return user
+
+
 @app.get("/health", response_model=HealthResponse)
 async def health_check() -> HealthResponse:
     return HealthResponse(
@@ -81,6 +113,7 @@ async def health_check() -> HealthResponse:
         api_key_configured=settings.has_api_key,
         provider=settings.active_provider,
         model=settings.active_model,
+        auth_required=settings.auth_required,
         active_sessions=db.active_session_count(),
         products_count=len(db.list_products()),
         orders_count=len(db.list_orders()),
@@ -88,28 +121,83 @@ async def health_check() -> HealthResponse:
     )
 
 
+@app.post("/api/auth/register", response_model=AuthResponse)
+async def register_account(payload: AuthRegisterRequest) -> AuthResponse:
+    try:
+        user = db.register_user(
+            full_name=payload.full_name,
+            email=payload.email,
+            password=payload.password,
+        )
+    except ValueError:
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists. Please sign in instead.",
+        )
+    token, expires_in = db.create_auth_token(user)
+    return AuthResponse(
+        access_token=token,
+        expires_in_seconds=expires_in,
+        user=AuthUserInfo(**user),
+    )
+
+
+@app.post("/api/auth/login", response_model=AuthResponse)
+async def login_account(payload: AuthLoginRequest) -> AuthResponse:
+    user = db.authenticate_user(email=payload.email, password=payload.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    token, expires_in = db.create_auth_token(user)
+    return AuthResponse(
+        access_token=token,
+        expires_in_seconds=expires_in,
+        user=AuthUserInfo(**user),
+    )
+
+
+@app.get("/api/auth/me", response_model=AuthUserInfo)
+async def get_current_account(user: dict[str, Any] = Depends(require_auth)) -> AuthUserInfo:
+    return AuthUserInfo(**user)
+
+
+@app.post("/api/auth/logout")
+async def logout_account(
+    authorization: Optional[str] = Header(default=None),
+    _user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
+    token = _extract_bearer_token(authorization)
+    revoked = db.revoke_auth_token(token)
+    return {"logged_out": True, "revoked": revoked}
+
+
 @app.post("/chat", response_model=ChatResponse)
-async def chat_endpoint(payload: ChatRequest) -> ChatResponse:
+async def chat_endpoint(
+    payload: ChatRequest,
+    _user: dict[str, Any] = Depends(require_auth),
+) -> ChatResponse:
     return agent.chat(message=payload.message, session_id=payload.session_id)
 
 
 @app.get("/api/products")
-async def get_products() -> dict[str, Any]:
+async def get_products(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
     return {"products": db.list_products()}
 
 
 @app.get("/api/orders")
-async def get_orders() -> dict[str, Any]:
+async def get_orders(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
     return {"orders": db.list_orders()}
 
 
 @app.get("/api/tickets")
-async def get_tickets() -> dict[str, Any]:
+async def get_tickets(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
     return {"tickets": db.list_tickets()}
 
 
 @app.post("/api/tickets")
-async def create_ticket_endpoint(payload: TicketCreateRequest) -> dict[str, Any]:
+async def create_ticket_endpoint(
+    payload: TicketCreateRequest,
+    _user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
     escalated = payload.priority in {"high", "urgent"}
     ticket = db.create_ticket(
         customer_name=payload.customer_name,
@@ -121,28 +209,31 @@ async def create_ticket_endpoint(payload: TicketCreateRequest) -> dict[str, Any]
 
 
 @app.get("/api/customers")
-async def get_customers() -> dict[str, Any]:
+async def get_customers(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
     return {"customers": db.list_customers()}
 
 
 @app.get("/api/sessions")
-async def get_sessions() -> dict[str, Any]:
+async def get_sessions(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
     return {"sessions": db.list_sessions_summary()}
 
 
 @app.delete("/api/sessions/{session_id}")
-async def delete_session(session_id: str) -> dict[str, Any]:
+async def delete_session(
+    session_id: str,
+    _user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
     cleared = db.clear_session(session_id)
     return {"cleared": cleared, "session_id": session_id}
 
 
 @app.get("/api/analytics")
-async def get_analytics() -> dict[str, Any]:
+async def get_analytics(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
     return db.get_analytics_snapshot()
 
 
 @app.get("/api/prompts")
-async def get_prompt_lab_data() -> dict[str, Any]:
+async def get_prompt_lab_data(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
     cases = load_test_cases()
     last_run_path = settings.evaluations_dir / "last_run.json"
     last_run = None
@@ -169,7 +260,10 @@ async def get_prompt_lab_data() -> dict[str, Any]:
 
 
 @app.post("/api/prompts/compare")
-async def compare_prompts(payload: PromptCompareRequest) -> dict[str, Any]:
+async def compare_prompts(
+    payload: PromptCompareRequest,
+    _user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
     cases = load_test_cases()
     if payload.custom_input:
         selected_cases = [

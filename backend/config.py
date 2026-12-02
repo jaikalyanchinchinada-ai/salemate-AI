@@ -38,8 +38,13 @@ def configure_logging(level_name: str = "INFO") -> logging.Logger:
         level=level,
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     )
+    redactor = SecretRedactingFilter()
+    root_logger = logging.getLogger()
+    root_logger.addFilter(redactor)
+    for handler in root_logger.handlers:
+        handler.addFilter(redactor)
     logger = logging.getLogger("salesmate")
-    logger.addFilter(SecretRedactingFilter())
+    logger.addFilter(redactor)
     return logger
 
 
@@ -69,6 +74,9 @@ class Settings:
     llm_provider: str = "auto"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
+    auth_required: bool = True
+    demo_user_email: str = "demo.reviewer@gmail.com"
+    demo_user_password: str = "SalesMate#2026"
 
     @property
     def has_anthropic_key(self) -> bool:
@@ -126,6 +134,11 @@ def get_settings() -> Settings:
         request_max_chars=_safe_int("REQUEST_MAX_CHARS", 2000, 100, 10000),
         max_tool_rounds=5,
         log_level=os.getenv("LOG_LEVEL", "INFO").strip(),
+        auth_required=os.getenv("AUTH_REQUIRED", "true").strip().lower() not in {"0", "false", "no"},
+        demo_user_email=os.getenv("DEMO_USER_EMAIL", "demo.reviewer@gmail.com").strip().lower()
+        or "demo.reviewer@gmail.com",
+        demo_user_password=os.getenv("DEMO_USER_PASSWORD", "SalesMate#2026").strip()
+        or "SalesMate#2026",
         base_dir=BASE_DIR,
         data_dir=BASE_DIR / "data",
         evaluations_dir=BASE_DIR / "evaluations",

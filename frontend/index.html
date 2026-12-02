@@ -7,6 +7,52 @@
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
+  <!-- Authentication Overlay -->
+  <div id="auth-overlay" class="auth-overlay hidden">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-logo">SM</div>
+        <div>
+          <h2>SalesMate AI</h2>
+          <p class="muted">Sign in with your Gmail / Email &amp; password</p>
+        </div>
+      </div>
+
+      <div class="auth-tabs">
+        <button type="button" class="auth-tab active" id="tab-login">Sign In</button>
+        <button type="button" class="auth-tab" id="tab-register">Create Account</button>
+      </div>
+
+      <form id="auth-form" class="stacked-form">
+        <label id="auth-name-label" class="hidden">
+          Full Name
+          <input type="text" id="auth-name" placeholder="e.g. Jai Kalyan" minlength="2" maxlength="80" />
+        </label>
+        <label>
+          Email (Gmail / Work Email)
+          <input type="email" id="auth-email" placeholder="name@gmail.com" required autocomplete="email" />
+        </label>
+        <label>
+          Password
+          <div class="password-row">
+            <input type="password" id="auth-password" placeholder="Minimum 8 characters" required minlength="8" autocomplete="current-password" />
+            <button type="button" class="btn btn-secondary btn-sm" id="toggle-password-btn">Show</button>
+          </div>
+        </label>
+        <button type="submit" class="btn btn-primary" id="auth-submit-btn">Sign In</button>
+        <div id="auth-feedback" class="form-feedback"></div>
+      </form>
+
+      <div class="demo-box">
+        <div class="muted"><strong>QA / Reviewer Demo Account</strong> (local mock auth):</div>
+        <div class="muted"><code>demo.reviewer@gmail.com</code> / <code>SalesMate#2026</code></div>
+        <button type="button" class="btn btn-secondary btn-sm" id="fill-demo-btn" style="margin-top:8px;">
+          Fill &amp; Sign In as QA Demo
+        </button>
+      </div>
+    </div>
+  </div>
+
   <div class="app-shell">
     <!-- Sidebar -->
     <aside class="sidebar" id="sidebar">
@@ -40,6 +86,11 @@
       </nav>
 
       <div class="sidebar-footer">
+        <div class="user-box hidden" id="user-profile-box">
+          <div class="user-name" id="user-display-name">--</div>
+          <div class="user-email" id="user-display-email">--</div>
+          <button class="btn btn-secondary btn-sm" id="logout-btn" style="margin-top:8px;width:100%;">Sign Out</button>
+        </div>
         <div class="status-pill" id="api-status-pill">
           <span class="status-indicator" id="status-dot"></span>
           <span id="status-text">Checking backend...</span>

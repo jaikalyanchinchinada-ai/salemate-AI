@@ -4,15 +4,15 @@ Last Updated: 2026-12-02
 
 ## Completed Features
 - **P0 Core Backend**:
-  - `backend/config.py`: Centralized configuration, `.env` loading, `Settings` dataclass (`LLM_PROVIDER=auto`, Anthropic Claude primary + optional free Google Gemini API fallback), secret-redacting log filter (`***REDACTED_API_KEY***`).
-  - `backend/schemas.py`: Pydantic v2 request/response schemas with whitespace trimming and character limits.
-  - `backend/database.py`: Thread-safe `DatabaseManager` managing `products.json`, `orders.json`, persistent `tickets.json`, bounded session memory, captured customer leads (with sample records flagged `is_sample: true`), and live analytics counters.
+  - `backend/config.py`: Centralized configuration, `.env` loading, `Settings` dataclass (`LLM_PROVIDER=auto`, Anthropic Claude primary + optional free Google Gemini API fallback, `AUTH_REQUIRED` + demo reviewer config), root-logger secret-redacting filter (`***REDACTED_API_KEY***`).
+  - `backend/schemas.py`: Pydantic v2 request/response schemas including auth (`AuthRegisterRequest`, `AuthLoginRequest`, `AuthResponse`, `AuthUserInfo`), chat, tickets, and Prompt Lab.
+  - `backend/database.py`: Thread-safe `DatabaseManager` managing `products.json`, `orders.json`, persistent `tickets.json`, PBKDF2-SHA256 salted user auth (`users.json`, git-ignored) + 8-hour bearer tokens, bounded session memory, captured customer leads (flagged `is_sample: true`), and live analytics counters.
   - `backend/prompts.py`: `BASIC_SYSTEM_PROMPT` and structured XML `IMPROVED_SYSTEM_PROMPT` (`PROMPT_LIBRARY`).
   - `backend/tools.py`: Anthropic tool schemas (`TOOLS_SCHEMA`) and validated Python implementations for `get_product_details`, `check_order_status`, `create_support_ticket`, and `collect_customer_details`.
   - `backend/agent.py`: `SalesMateAgent` with multi-round Claude & Gemini tool calling (`max_tool_rounds=5`), deterministic 7-intent classification (`detect_intent`), missing API key handling, and safe API error handling.
-  - `backend/main.py`: FastAPI endpoints (`/health`, `/chat`, `/api/products`, `/api/orders`, `/api/tickets`, `/api/customers`, `/api/sessions`, `/api/analytics`, `/api/prompts`, `/api/prompts/compare`), 32KB payload limit middleware, and static dashboard serving at `/`.
+  - `backend/main.py`: FastAPI endpoints (`/health`, `/api/auth/*`, `/chat`, `/api/*`) with bearer auth enforcement, 32KB payload limit middleware, and static dashboard serving at `/`.
 - **P1 Frontend Dashboard**:
-  - `frontend/index.html`, `frontend/style.css`, `frontend/script.js`: 6-page responsive SaaS dashboard (Overview, AI Chat + Execution Inspector, Customer Insights, Support Tickets, Prompt Testing Lab, Analytics) wired directly to backend endpoints.
+  - `frontend/index.html`, `frontend/style.css`, `frontend/script.js`: Email/Gmail + password Sign-In / Create Account overlay + 6-page responsive SaaS dashboard (Overview, AI Chat + Execution Inspector, Customer Insights, Support Tickets, Prompt Testing Lab, Analytics) wired directly to backend endpoints.
 - **P2 Evaluation, Testing & Documentation**:
   - `evaluations/test_cases.json`: 20 test scenarios covering product inquiry/availability/recommendation, order tracking/invalid/missing, refund inquiry, angry customer, delayed delivery, human support, missing customer info, follow-up, unknown/unrelated/repeated questions, tool failure, API error, ambiguous intent, multiple requests, and prompt injection.
   - `evaluations/evaluate.py`: Deterministic prompt structure audit + objective/rubric scorer + live Claude comparison runner.

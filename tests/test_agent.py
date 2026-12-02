@@ -238,27 +238,102 @@ def test_prompt_lab_structural_audit_and_scoring() -> None:
     assert scored["hallucination_risk"] == "Low"
 
 
-def test_fastapi_endpoints_integration() -> None:
+def test_fastapi_endpoints_and_auth_integration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import backend.main as main_mod
+
+    for fname in ("products.json", "orders.json", "tickets.json"):
+        shutil.copy(settings.data_dir / fname, tmp_path / fname)
+    test_db = DatabaseManager(data_dir=tmp_path)
+    monkeypatch.setattr(main_mod, "db", test_db)
+    monkeypatch.setattr(main_mod, "agent", SalesMateAgent(db=test_db, app_settings=settings))
+
     client = TestClient(app)
 
+    # Public routes
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
-
+    assert health.json()["auth_required"] is True
     assert client.get("/").status_code == 200
-    assert client.get("/api/products").status_code == 200
-    assert client.get("/api/orders").status_code == 200
-    assert client.get("/api/tickets").status_code == 200
-    assert client.get("/api/customers").status_code == 200
-    assert client.get("/api/analytics").status_code == 200
-    assert client.get("/api/prompts").status_code == 200
 
-    det_compare = client.post("/api/prompts/compare", json={"mode": "deterministic_preview"})
+    # Protected routes reject unauthenticated requests
+    assert client.get("/api/products").status_code == 401
+    assert client.post("/chat", json={"message": "hello"}).status_code == 401
+
+    # Validation edge cases on registration
+    bad_email = client.post(
+        "/api/auth/register",
+        json={"full_name": "Test", "email": "invalid-email", "password": "Password123"},
+    )
+    assert bad_email.status_code == 422
+
+    weak_pwd = client.post(
+        "/api/auth/register",
+        json={"full_name": "Test", "email": "qa.tester@gmail.com", "password": "short"},
+    )
+    assert weak_pwd.status_code == 422
+
+    # Register valid Gmail user & verify token
+    reg = client.post(
+        "/api/auth/register",
+        json={"full_name": "QA Tester", "email": "qa.tester@gmail.com", "password": "QaPassword#123"},
+    )
+    assert reg.status_code == 200
+    reg_data = reg.json()
+    assert reg_data["user"]["email"] == "qa.tester@gmail.com"
+    assert reg_data["access_token"]
+
+    # Duplicate email returns 409
+    dup = client.post(
+        "/api/auth/register",
+        json={"full_name": "QA Tester", "email": "qa.tester@gmail.com", "password": "QaPassword#123"},
+    )
+    assert dup.status_code == 409
+
+    # Wrong password returns 401
+    bad_login = client.post(
+        "/api/auth/login",
+        json={"email": "qa.tester@gmail.com", "password": "WrongPassword"},
+    )
+    assert bad_login.status_code == 401
+
+    # Demo reviewer login works
+    demo_login = client.post(
+        "/api/auth/login",
+        json={"email": settings.demo_user_email, "password": settings.demo_user_password},
+    )
+    assert demo_login.status_code == 200
+    token = demo_login.json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    me = client.get("/api/auth/me", headers=headers)
+    assert me.status_code == 200
+    assert me.json()["email"] == settings.demo_user_email
+
+    assert client.get("/api/products", headers=headers).status_code == 200
+    assert client.get("/api/orders", headers=headers).status_code == 200
+    assert client.get("/api/tickets", headers=headers).status_code == 200
+    assert client.get("/api/customers", headers=headers).status_code == 200
+    assert client.get("/api/analytics", headers=headers).status_code == 200
+    assert client.get("/api/prompts", headers=headers).status_code == 200
+
+    det_compare = client.post(
+        "/api/prompts/compare",
+        json={"mode": "deterministic_preview"},
+        headers=headers,
+    )
     assert det_compare.status_code == 200
     assert det_compare.json()["mode"] == "deterministic_preview"
 
-    oversized = client.post("/chat", json={"message": "x" * 2001})
+    oversized = client.post("/chat", json={"message": "x" * 2001}, headers=headers)
     assert oversized.status_code == 422
+
+    # Logout revokes token
+    logout = client.post("/api/auth/logout", headers=headers)
+    assert logout.status_code == 200
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
 
 
 class FakeHTTPResponse:
