@@ -272,6 +272,21 @@ def test_fastapi_endpoints_and_auth_integration(
     )
 
     # Without SMTP configured, /send-code fails honestly with 503
+    no_smtp_settings = Settings(
+        anthropic_api_key=settings.anthropic_api_key,
+        claude_model=settings.claude_model,
+        max_tokens=settings.max_tokens,
+        max_history_messages=settings.max_history_messages,
+        request_max_chars=settings.request_max_chars,
+        max_tool_rounds=settings.max_tool_rounds,
+        log_level="INFO",
+        base_dir=settings.base_dir,
+        data_dir=tmp_path,
+        evaluations_dir=settings.evaluations_dir,
+        smtp_user="",
+        smtp_password="",
+    )
+    monkeypatch.setattr(main_mod, "settings", no_smtp_settings)
     no_smtp = client.post(
         "/api/auth/send-code",
         json={"full_name": "QA Tester", "email": "qa.tester@gmail.com", "password": "QaPassword#123"},

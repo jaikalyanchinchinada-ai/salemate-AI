@@ -184,6 +184,15 @@ function switchPage(pageId) {
   document.querySelectorAll(".page").forEach((sec) => {
     sec.classList.toggle("active", sec.id === `page-${pageId}`);
   });
+  const activePage = document.getElementById(`page-${pageId}`);
+  if (activePage) {
+    activePage.querySelectorAll(".kpi-card, .card").forEach((el, idx) => {
+      el.style.setProperty("--stagger", `${Math.min(idx, 6) * 45}ms`);
+      el.classList.remove("animate-in");
+      void el.offsetWidth;
+      el.classList.add("animate-in");
+    });
+  }
   const meta = PAGE_META[pageId] || PAGE_META.overview;
   document.getElementById("page-title").textContent = meta.title;
   document.getElementById("page-subtitle").textContent = meta.subtitle;
