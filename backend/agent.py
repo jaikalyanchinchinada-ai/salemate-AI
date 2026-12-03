@@ -430,6 +430,7 @@ class SalesMateAgent:
         session_id: Optional[str] = None,
         system_prompt: Optional[str] = None,
         use_session_memory: bool = True,
+        user_email: Optional[str] = None,
     ) -> ChatResponse:
         sid = session_id or f"sess-{uuid.uuid4().hex[:10]}"
         prompt_to_use = system_prompt or IMPROVED_SYSTEM_PROMPT
@@ -501,6 +502,7 @@ class SalesMateAgent:
                     assistant_reply=reply_text,
                     detected_intent=intent,
                     max_messages=self.settings.max_history_messages,
+                    user_email=user_email,
                 )
                 self.db.record_chat_metrics(
                     intent=intent,
@@ -509,6 +511,7 @@ class SalesMateAgent:
                     usage=usage_dict,
                     had_api_error=False,
                     session_id=sid,
+                    user_email=user_email,
                 )
 
             return ChatResponse(

@@ -52,7 +52,7 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
 )
 
-db = DatabaseManager()
+db = DatabaseManager(db_path=settings.db_path)
 agent = SalesMateAgent(db=db, app_settings=settings)
 
 FRONTEND_DIR = settings.base_dir / "frontend"
@@ -99,10 +99,11 @@ def require_auth(authorization: Optional[str] = Header(default=None)) -> dict[st
     if not settings.auth_required:
         return {
             "user_id": "USR-GUEST",
-            "full_name": "Guest Reviewer",
+            "full_name": "Guest Owner",
             "email": "guest@salesmate.local",
-            "role": "reviewer",
+            "role": "owner",
             "is_demo": True,
+            "email_verified": True,
         }
     token = _extract_bearer_token(authorization)
     user = db.verify_auth_token(token)
@@ -110,6 +111,23 @@ def require_auth(authorization: Optional[str] = Header(default=None)) -> dict[st
         raise HTTPException(
             status_code=401,
             detail="Authentication required. Please sign in with your email and password.",
+        )
+    return user
+
+
+def require_owner(user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
+    if user.get("role") != "owner":
+        db.log_activity(
+            user_email=user.get("email", "unknown"),
+            user_name=user.get("full_name", "Unknown"),
+            user_role=user.get("role", "user"),
+            action="ACCESS_DENIED",
+            details="Attempted to access owner-only database or analytics endpoint",
+            status="blocked",
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Website Owner access required. Database and user activity are restricted to site owners.",
         )
     return user
 
@@ -237,6 +255,13 @@ async def send_email_verification_code(payload: AuthSendCodeRequest) -> AuthSend
             detail="Could not deliver verification email. Check your internet connection and SMTP settings.",
         )
 
+    db.log_activity(
+        user_email=payload.email,
+        user_name=payload.full_name,
+        user_role="pending",
+        action="OTP_SENT",
+        details="Sent 6-digit Gmail verification code",
+    )
     return AuthSendCodeResponse(
         sent=True,
         email=payload.email,
@@ -262,6 +287,13 @@ async def verify_email_code(payload: AuthVerifyCodeRequest) -> AuthResponse:
         raise HTTPException(status_code=400, detail="Invalid 6-digit verification code. Please try again.")
 
     token, expires_in = db.create_auth_token(user)
+    db.log_activity(
+        user_email=user["email"],
+        user_name=user["full_name"],
+        user_role=user["role"],
+        action="USER_VERIFIED_SIGNUP",
+        details="Completed Gmail 6-digit OTP verification and created account",
+    )
     return AuthResponse(
         access_token=token,
         expires_in_seconds=expires_in,
@@ -281,8 +313,23 @@ async def register_account_blocked() -> None:
 async def login_account(payload: AuthLoginRequest) -> AuthResponse:
     user = db.authenticate_user(email=payload.email, password=payload.password)
     if not user:
+        db.log_activity(
+            user_email=payload.email,
+            user_name="Unknown",
+            user_role="unknown",
+            action="LOGIN_FAILED",
+            details="Invalid email or password attempt",
+            status="warn",
+        )
         raise HTTPException(status_code=401, detail="Invalid email or password.")
     token, expires_in = db.create_auth_token(user)
+    db.log_activity(
+        user_email=user["email"],
+        user_name=user["full_name"],
+        user_role=user["role"],
+        action="USER_LOGIN",
+        details="Signed in to SalesMate AI",
+    )
     return AuthResponse(
         access_token=token,
         expires_in_seconds=expires_in,
@@ -298,19 +345,42 @@ async def get_current_account(user: dict[str, Any] = Depends(require_auth)) -> A
 @app.post("/api/auth/logout")
 async def logout_account(
     authorization: Optional[str] = Header(default=None),
-    _user: dict[str, Any] = Depends(require_auth),
+    user: dict[str, Any] = Depends(require_auth),
 ) -> dict[str, Any]:
     token = _extract_bearer_token(authorization)
     revoked = db.revoke_auth_token(token)
+    db.log_activity(
+        user_email=user["email"],
+        user_name=user["full_name"],
+        user_role=user["role"],
+        action="USER_LOGOUT",
+        details="Signed out and revoked session token",
+    )
     return {"logged_out": True, "revoked": revoked}
 
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat_endpoint(
     payload: ChatRequest,
-    _user: dict[str, Any] = Depends(require_auth),
+    user: dict[str, Any] = Depends(require_auth),
 ) -> ChatResponse:
-    return agent.chat(message=payload.message, session_id=payload.session_id)
+    res = agent.chat(
+        message=payload.message,
+        session_id=payload.session_id,
+        user_email=user["email"],
+    )
+    tool_names = ", ".join(t.tool_name for t in res.tools_used) or "None"
+    preview = payload.message[:110] + ("..." if len(payload.message) > 110 else "")
+    db.log_activity(
+        user_email=user["email"],
+        user_name=user["full_name"],
+        user_role=user["role"],
+        action="CHAT_MESSAGE",
+        details=f'Asked: "{preview}" | Intent: {res.detected_intent} | Tools: {tool_names}',
+        session_id=res.session_id,
+        status="warn" if res.escalated else ("error" if res.error else "ok"),
+    )
+    return res
 
 
 @app.get("/api/products")
@@ -324,14 +394,15 @@ async def get_orders(_user: dict[str, Any] = Depends(require_auth)) -> dict[str,
 
 
 @app.get("/api/tickets")
-async def get_tickets(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
-    return {"tickets": db.list_tickets()}
+async def get_tickets(user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
+    is_owner = user.get("role") == "owner"
+    return {"tickets": db.list_tickets(user_email=user["email"], is_owner=is_owner)}
 
 
 @app.post("/api/tickets")
 async def create_ticket_endpoint(
     payload: TicketCreateRequest,
-    _user: dict[str, Any] = Depends(require_auth),
+    user: dict[str, Any] = Depends(require_auth),
 ) -> dict[str, Any]:
     escalated = payload.priority in {"high", "urgent"}
     ticket = db.create_ticket(
@@ -339,25 +410,37 @@ async def create_ticket_endpoint(
         issue_description=payload.issue_description,
         priority=payload.priority,
         escalated=escalated,
+        created_by_email=user["email"],
+    )
+    db.log_activity(
+        user_email=user["email"],
+        user_name=user["full_name"],
+        user_role=user["role"],
+        action="TICKET_CREATED",
+        details=f"Created {ticket['ticket_id']} ({ticket['priority']}) for {ticket['customer_name']}",
+        status="warn" if escalated else "ok",
     )
     return {"ticket": ticket}
 
 
 @app.get("/api/customers")
-async def get_customers(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
+async def get_customers(_owner: dict[str, Any] = Depends(require_owner)) -> dict[str, Any]:
     return {"customers": db.list_customers()}
 
 
 @app.get("/api/sessions")
-async def get_sessions(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
-    return {"sessions": db.list_sessions_summary()}
+async def get_sessions(user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
+    is_owner = user.get("role") == "owner"
+    return {"sessions": db.list_sessions_summary(user_email=user["email"], is_owner=is_owner)}
 
 
 @app.get("/api/sessions/{session_id}")
 async def get_session_messages(
     session_id: str,
-    _user: dict[str, Any] = Depends(require_auth),
+    user: dict[str, Any] = Depends(require_auth),
 ) -> dict[str, Any]:
+    if not db.is_session_accessible(session_id, user):
+        raise HTTPException(status_code=403, detail="You do not have access to this session.")
     return {
         "session_id": session_id,
         "messages": db.get_session_history(session_id, max_messages=100),
@@ -367,24 +450,40 @@ async def get_session_messages(
 @app.delete("/api/sessions/{session_id}")
 async def delete_session(
     session_id: str,
-    _user: dict[str, Any] = Depends(require_auth),
+    user: dict[str, Any] = Depends(require_auth),
 ) -> dict[str, Any]:
+    if not db.is_session_accessible(session_id, user):
+        raise HTTPException(status_code=403, detail="You do not have permission to clear this session.")
     cleared = db.clear_session(session_id)
+    if cleared:
+        db.log_activity(
+            user_email=user["email"],
+            user_name=user["full_name"],
+            user_role=user["role"],
+            action="SESSION_CLEARED",
+            details=f"Cleared session {session_id}",
+            session_id=session_id,
+        )
     return {"cleared": cleared, "session_id": session_id}
 
 
 @app.get("/api/analytics")
-async def get_analytics(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
+async def get_analytics(_owner: dict[str, Any] = Depends(require_owner)) -> dict[str, Any]:
     return db.get_analytics_snapshot()
 
 
 @app.get("/api/database")
-async def get_database_overview(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
+async def get_database_overview(_owner: dict[str, Any] = Depends(require_owner)) -> dict[str, Any]:
     return db.get_database_overview()
 
 
+@app.get("/api/owner/activity")
+async def get_owner_activity(_owner: dict[str, Any] = Depends(require_owner)) -> dict[str, Any]:
+    return db.get_owner_activity_report(limit=60)
+
+
 @app.get("/api/prompts")
-async def get_prompt_lab_data(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
+async def get_prompt_lab_data(_owner: dict[str, Any] = Depends(require_owner)) -> dict[str, Any]:
     cases = load_test_cases()
     last_run = db.get_latest_prompt_evaluation()
     last_run_path = settings.evaluations_dir / "last_run.json"
@@ -413,7 +512,7 @@ async def get_prompt_lab_data(_user: dict[str, Any] = Depends(require_auth)) -> 
 @app.post("/api/prompts/compare")
 async def compare_prompts(
     payload: PromptCompareRequest,
-    _user: dict[str, Any] = Depends(require_auth),
+    owner: dict[str, Any] = Depends(require_owner),
 ) -> dict[str, Any]:
     cases = load_test_cases()
     if payload.custom_input:
@@ -467,6 +566,13 @@ async def compare_prompts(
         app_settings=settings,
     )
     db.save_prompt_evaluation(report)
+    db.log_activity(
+        user_email=owner["email"],
+        user_name=owner["full_name"],
+        user_role=owner["role"],
+        action="PROMPT_EVALUATION_RUN",
+        details=f"Evaluated {len(selected_cases)} scenarios via {report.get('model')}",
+    )
     last_run_path = settings.evaluations_dir / "last_run.json"
     last_run_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report

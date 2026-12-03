@@ -1,0 +1,47 @@
+services:
+  - type: web
+    name: salemate-ai
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeploy: true
+    # Optional persistent SQLite storage (requires Render Starter plan or higher):
+    # disk:
+    #   name: salesmate-data
+    #   mountPath: /var/data
+    #   sizeGB: 1
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
+      - key: LLM_PROVIDER
+        value: auto
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: CLAUDE_MODEL
+        value: claude-sonnet-4-20250514
+      - key: AUTH_REQUIRED
+        value: "true"
+      - key: SMTP_HOST
+        value: smtp.gmail.com
+      - key: SMTP_PORT
+        value: "587"
+      - key: GEMINI_API_KEY
+        sync: false
+      # Optional: add ANTHROPIC_API_KEY in Render Environment if using Claude instead of Gemini
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: OWNER_EMAIL
+        value: owner@salesmate.ai
+      - key: OWNER_PASSWORD
+        sync: false
+      - key: DEMO_USER_EMAIL
+        value: demo.reviewer@gmail.com
+      - key: DEMO_USER_PASSWORD
+        value: SalesMate#2026
+      # Uncomment when attaching the /var/data persistent disk above:
+      # - key: DB_PATH
+      #   value: /var/data/salesmate.db

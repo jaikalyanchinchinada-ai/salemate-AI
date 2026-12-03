@@ -172,3 +172,17 @@ def test_sqlite_persistence_across_restarts(tmp_path: Path) -> None:
     overview = db2.get_database_overview()
     assert overview["engine"] == "SQLite 3 (WAL)"
     assert overview["tables"]["tool_executions"] == 1
+
+
+def test_custom_db_path_persistence(tmp_path: Path) -> None:
+    seed_dir = tmp_path / "seed"
+    seed_dir.mkdir(parents=True, exist_ok=True)
+    for fname in ("products.json", "orders.json", "tickets.json"):
+        shutil.copy(settings.data_dir / fname, seed_dir / fname)
+
+    custom_db_file = tmp_path / "mounted_disk" / "salesmate.db"
+    db = DatabaseManager(data_dir=seed_dir, db_path=custom_db_file)
+    assert custom_db_file.exists()
+    assert not (seed_dir / "salesmate.db").exists()
+    assert len(db.list_products()) >= 6
+    assert len(db.list_orders()) >= 5

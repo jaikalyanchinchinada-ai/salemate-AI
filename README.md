@@ -24,16 +24,16 @@ SalesMate AI pairs a structured XML system prompt with real Python backend tools
   3. `create_support_ticket(customer_name, issue_description, priority)` — creates & persists tickets with automatic escalation flagging for `high`/`urgent` priority.
   4. `collect_customer_details(name, email, phone, requirement)` — validates email/phone and records customer leads.
 - **Session Memory & Intent Detection**: Maintains bounded session context (`MAX_HISTORY_MESSAGES`) and classifies 7 intents (`Product inquiry`, `Product recommendation`, `Order tracking`, `Complaint`, `Refund inquiry`, `General support`, `Human assistance`) deterministically.
-- **6-Page SaaS Dashboard**: Overview, AI Chat (with live Agent Execution Inspector), Customer Insights, Support Tickets, Prompt Testing Lab, and Analytics.
-- **Prompt Engineering Lab & 20 Test Scenarios**: Side-by-side comparison of Basic vs. Improved prompts with deterministic structural audits and live Claude evaluation support.
-- **Authentication & Gmail Verification**: Salted PBKDF2-SHA256 email/password authentication with real 6-digit SMTP email verification codes (`/api/auth/send-code`, `/api/auth/verify-code`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me`), DNS domain validation, 8-hour bearer session tokens, a pre-seeded QA demo reviewer account (`demo.reviewer@gmail.com` / `SalesMate#2026`), `.env` credential isolation, `.gitignore` rules (`data/users.json`, `.env`), root-logger secret redaction filter, Pydantic validation, 32KB payload limit, and safe mock datasets only.
+- **7-Page Role-Aware SaaS Dashboard**: Overview, AI Chat (with live Agent Execution Inspector), and user-scoped Support Tickets for customers, plus Owner-only Customer Insights, Analytics, Prompt Testing Lab, and Owner Activity Monitor.
+- **Prompt Engineering Lab & 20 Test Scenarios**: Side-by-side comparison of Basic vs. Improved prompts with deterministic structural audits and live Claude/Gemini evaluation support (Website Owner only).
+- **Role-Based Access Control (RBAC) & Gmail Verification**: Salted PBKDF2-SHA256 authentication with real 6-digit SMTP verification codes (`/api/auth/*`), 8-hour bearer tokens, strict **Website Owner** (`role="owner"`) enforcement on `/api/database`, `/api/owner/activity`, `/api/customers`, `/api/analytics`, and `/api/prompts*` (`403 Forbidden` for standard users), pre-seeded demo customer (`demo.reviewer@gmail.com` / `SalesMate#2026`) and Website Owner (`owner@salesmate.ai` / `OwnerAdmin#2026`) accounts, `.env` credential isolation, `.gitignore` rules (`data/users.json`, `data/salesmate.db*`, `.env`), root-logger secret redaction, 32KB payload limit, and safe mock datasets only.
 
 ---
 
 ## Tech Stack
 - **Backend**: Python 3.11+, FastAPI, Uvicorn, Pydantic v2, Anthropic Python SDK, `python-dotenv`
 - **Frontend**: Semantic HTML5, CSS3, Vanilla JavaScript (served statically by FastAPI)
-- **Data**: Unified SQLite 3 database (`data/salesmate.db`, WAL mode) persisting 12 tables (products, orders, tickets, customers, users, auth tokens, OTP verifications, sessions, messages, tool logs, analytics, prompt evaluations), seeded from safe JSON mock datasets (`data/products.json`, `data/orders.json`, `data/tickets.json`)
+- **Data**: Unified SQLite 3 database (`data/salesmate.db`, WAL mode) persisting 13 tables (products, orders, tickets, customers, users, auth tokens, OTP verifications, sessions, messages, tool logs, analytics, prompt evaluations, `activity_logs`), seeded from safe JSON mock datasets (`data/products.json`, `data/orders.json`, `data/tickets.json`)
 - **Testing & Evaluation**: `pytest`, `httpx`, custom evaluation runner (`evaluations/evaluate.py`)
 
 ---
@@ -128,6 +128,8 @@ LOG_LEVEL=INFO
 AUTH_REQUIRED=true
 DEMO_USER_EMAIL=demo.reviewer@gmail.com
 DEMO_USER_PASSWORD=SalesMate#2026
+OWNER_EMAIL=owner@salesmate.ai
+OWNER_PASSWORD=OwnerAdmin#2026
 
 # Gmail SMTP for real 6-digit email verification codes (use a 16-char Google App Password)
 SMTP_HOST=smtp.gmail.com
@@ -145,6 +147,13 @@ From the project root (`salemate-AI/`):
 uvicorn backend.main:app --reload
 ```
 Then open **http://127.0.0.1:8000** in your browser. FastAPI serves both the API (`/health`, `/chat`, `/api/*`) and the dashboard UI (`/`).
+
+### Deploy on Render (`render.yaml` Blueprint)
+This repository includes a production-ready [`render.yaml`](render.yaml), [`Dockerfile`](Dockerfile), and [`Procfile`](Procfile):
+1. In the [Render Dashboard](https://dashboard.render.com/), click **New + -> Blueprint** and connect `jaikalyanchinchinada-ai/salemate-AI` (`main` branch).
+2. Render automatically detects `render.yaml` (`pip install -r requirements.txt`, `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`, health check `/health`).
+3. Fill in the secret prompt variables when asked (`GEMINI_API_KEY`, `SMTP_USER`, `SMTP_PASSWORD`, `OWNER_PASSWORD`) and deploy.
+4. *(Optional for Starter+ plans)*: Attach a Persistent Disk at `/var/data` and set `DB_PATH=/var/data/salesmate.db` so SQLite survives redeploys without hiding checked-in `data/products.json` / `data/orders.json` seeds.
 
 ---
 

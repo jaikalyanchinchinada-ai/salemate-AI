@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=8" />
+  <link rel="stylesheet" href="/static/style.css?v=9" />
 </head>
 <body>
   <!-- Ambient Floating Orbs -->
@@ -90,11 +90,20 @@
       <div class="demo-box">
         <div class="demo-box-row">
           <div>
-            <div class="demo-title">QA / Reviewer Demo Account</div>
+            <div class="demo-title">Customer Demo Account</div>
             <div class="demo-creds"><code>demo.reviewer@gmail.com</code> &middot; <code>SalesMate#2026</code></div>
           </div>
           <button type="button" class="btn btn-secondary btn-sm" id="fill-demo-btn">
-            Quick Sign In
+            Customer Sign In
+          </button>
+        </div>
+        <div class="demo-box-row" style="margin-top:10px;padding-top:10px;border-top:1px dashed rgba(148,163,184,0.3);">
+          <div>
+            <div class="demo-title">Website Owner (Admin &amp; DB)</div>
+            <div class="demo-creds"><code>owner@salesmate.ai</code> &middot; <code>OwnerAdmin#2026</code></div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="fill-owner-btn">
+            Owner Sign In
           </button>
         </div>
       </div>
@@ -126,7 +135,7 @@
           <span>AI Chat</span>
           <kbd class="nav-kbd">2</kbd>
         </button>
-        <button class="nav-item" data-page="insights">
+        <button class="nav-item hidden" data-page="insights" data-owner-only="true">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
           <span>Customer Insights</span>
           <kbd class="nav-kbd">3</kbd>
@@ -136,15 +145,20 @@
           <span>Support Tickets</span>
           <kbd class="nav-kbd">4</kbd>
         </button>
-        <button class="nav-item" data-page="prompt-lab">
+        <button class="nav-item hidden" data-page="prompt-lab" data-owner-only="true">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6"/><path d="M10 3v5l-5.5 9.5A2 2 0 0 0 6.2 20.5h11.6a2 2 0 0 0 1.7-3L14 8V3"/></svg>
           <span>Prompt Testing</span>
           <kbd class="nav-kbd">5</kbd>
         </button>
-        <button class="nav-item" data-page="analytics">
+        <button class="nav-item hidden" data-page="analytics" data-owner-only="true">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
           <span>Analytics</span>
           <kbd class="nav-kbd">6</kbd>
+        </button>
+        <button class="nav-item hidden" data-page="owner" data-owner-only="true">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+          <span>Owner Activity &amp; DB</span>
+          <kbd class="nav-kbd">7</kbd>
         </button>
       </nav>
 
@@ -156,6 +170,7 @@
               <div class="user-name-row">
                 <div class="user-name" id="user-display-name">--</div>
                 <span class="verified-chip hidden" id="user-verified-badge">Verified</span>
+                <span class="owner-chip hidden" id="user-owner-badge">Owner</span>
               </div>
               <div class="user-email" id="user-display-email">--</div>
             </div>
@@ -645,9 +660,106 @@
           <div id="db-tables-grid" class="db-tables-grid"></div>
         </div>
       </section>
+
+      <!-- Page 7: Owner Activity & Database Monitor -->
+      <section class="page" id="page-owner" data-owner-only="true">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Live User Activity Audit Log</h3>
+              <p class="card-sub">Real-time record of everything users do across sign-ins, AI chats, tools, and tickets</p>
+            </div>
+            <span class="badge badge-live">Website Owner Only</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>User</th>
+                  <th>Action</th>
+                  <th>Details</th>
+                  <th>Status</th>
+                  <th>Time (UTC)</th>
+                </tr>
+              </thead>
+              <tbody id="owner-activity-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Registered Users</h3>
+                <p class="card-sub">Verified accounts stored in SQLite (hashes hidden)</p>
+              </div>
+              <span class="badge badge-ok">Accounts</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Name &amp; Email</th>
+                    <th>Role</th>
+                    <th>Verified</th>
+                  </tr>
+                </thead>
+                <tbody id="owner-users-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Recent Tool Executions</h3>
+                <p class="card-sub">Every backend tool invoked by customers</p>
+              </div>
+              <span class="badge badge-live">SQLite Log</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>User</th>
+                    <th>Tool &amp; Input</th>
+                    <th>Outcome</th>
+                  </tr>
+                </thead>
+                <tbody id="owner-tools-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>User Conversation Transcripts</h3>
+              <p class="card-sub">Recent messages exchanged between customers and SalesMate AI</p>
+            </div>
+            <span class="badge badge-demo">Audit Trail</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>User</th>
+                  <th>Role</th>
+                  <th>Message</th>
+                  <th>Intent</th>
+                  <th>Time</th>
+                </tr>
+              </thead>
+              <tbody id="owner-chats-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
-  <script src="/static/script.js?v=8"></script>
+  <script src="/static/script.js?v=9"></script>
 </body>
 </html>

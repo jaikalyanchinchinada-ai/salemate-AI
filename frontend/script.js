@@ -25,14 +25,19 @@ const PAGE_META = {
     title: "Analytics",
     subtitle: "Live backend telemetry across intents, tool executions, and token usage",
   },
+  owner: {
+    title: "Owner Activity & DB",
+    subtitle: "Owner-only audit log showing user activity, chats, tools, and SQLite database state",
+  },
 };
 
-const PAGE_ORDER = ["overview", "chat", "insights", "tickets", "prompt-lab", "analytics"];
+const PAGE_ORDER = ["overview", "chat", "insights", "tickets", "prompt-lab", "analytics", "owner"];
 
 let currentSessionId = `sess-${Math.random().toString(36).slice(2, 10)}`;
 let apiKeyConfigured = false;
 let smtpConfigured = false;
 let authToken = sessionStorage.getItem("salesmate_token") || "";
+let currentUser = null;
 let authMode = "login";
 let pendingSignup = null;
 
@@ -101,7 +106,20 @@ function renderSafeMessageHtml(rawText) {
   return out.join("") || `<p>${escaped}</p>`;
 }
 
+function applyRoleVisibility(user) {
+  const isOwner = Boolean(user && user.role === "owner");
+  document.querySelectorAll('[data-owner-only="true"]').forEach((el) => {
+    el.classList.toggle("hidden", !isOwner);
+  });
+  const activeSec = document.querySelector(".page.active");
+  if (!isOwner && activeSec && activeSec.dataset.ownerOnly === "true") {
+    switchPage("overview");
+  }
+}
+
 function showAuthModal(message = "") {
+  currentUser = null;
+  applyRoleVisibility(null);
   document.getElementById("auth-overlay").classList.remove("hidden");
   document.getElementById("user-profile-box").classList.add("hidden");
   const feedback = document.getElementById("auth-feedback");
@@ -110,6 +128,7 @@ function showAuthModal(message = "") {
 }
 
 function hideAuthModal(user) {
+  currentUser = user || null;
   document.getElementById("auth-overlay").classList.add("hidden");
   const feedback = document.getElementById("auth-feedback");
   feedback.textContent = "";
@@ -125,8 +144,10 @@ function hideAuthModal(user) {
       .join("") || "SM";
     document.getElementById("user-avatar").textContent = initials;
     document.getElementById("user-verified-badge").classList.toggle("hidden", !user.email_verified);
+    document.getElementById("user-owner-badge").classList.toggle("hidden", user.role !== "owner");
     document.getElementById("user-profile-box").classList.remove("hidden");
   }
+  applyRoleVisibility(user);
 }
 
 function setAuthToken(token) {
@@ -178,6 +199,15 @@ function toggleMobileSidebar(open) {
 }
 
 function switchPage(pageId) {
+  const targetPage = document.getElementById(`page-${pageId}`);
+  if (
+    targetPage &&
+    targetPage.dataset.ownerOnly === "true" &&
+    (!currentUser || currentUser.role !== "owner")
+  ) {
+    showToast("Website Owner access required", "err");
+    return;
+  }
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.page === pageId);
   });
@@ -205,6 +235,7 @@ function switchPage(pageId) {
   if (pageId === "insights") loadInsights();
   if (pageId === "tickets") loadTickets();
   if (pageId === "analytics") loadAnalytics();
+  if (pageId === "owner") loadOwnerActivity();
   if (pageId === "chat") {
     setTimeout(() => document.getElementById("chat-input").focus(), 40);
   }
@@ -810,11 +841,81 @@ function switchAuthTab(mode) {
   document.getElementById("otp-feedback").textContent = "";
 }
 
+async function loadOwnerActivity() {
+  if (!currentUser || currentUser.role !== "owner") return;
+  try {
+    const data = await apiFetch("/api/owner/activity");
+
+    const actBody = document.getElementById("owner-activity-body");
+    actBody.innerHTML = (data.activities || []).length
+      ? data.activities
+          .map(
+            (a) => `
+          <tr>
+            <td><strong>${escapeHtml(a.user_name)}</strong><br><span class="muted">${escapeHtml(a.user_email)}</span></td>
+            <td><code>${escapeHtml(a.action)}</code></td>
+            <td>${escapeHtml(a.details)}</td>
+            <td><span class="badge ${a.status === "ok" ? "badge-ok" : a.status === "warn" ? "badge-demo" : "badge-danger"}">${escapeHtml(a.status)}</span></td>
+            <td class="mono muted">${escapeHtml(a.created_at)}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="5" class="muted">No user activity logged yet.</td></tr>`;
+
+    const usersBody = document.getElementById("owner-users-body");
+    usersBody.innerHTML = (data.users || [])
+      .map(
+        (u) => `
+      <tr>
+        <td><strong>${escapeHtml(u.full_name)}</strong><br><span class="muted">${escapeHtml(u.email)}</span></td>
+        <td><span class="badge ${u.role === "owner" ? "badge-live" : "badge-demo"}">${escapeHtml(u.role)}</span></td>
+        <td><span class="badge ${u.email_verified ? "badge-ok" : "badge-danger"}">${u.email_verified ? "Verified" : "Unverified"}</span></td>
+      </tr>`
+      )
+      .join("");
+
+    const toolsBody = document.getElementById("owner-tools-body");
+    toolsBody.innerHTML = (data.recent_tools || []).length
+      ? data.recent_tools
+          .map(
+            (t) => `
+          <tr>
+            <td><span class="muted">${escapeHtml(t.user_email)}</span></td>
+            <td><code>${escapeHtml(t.tool_name)}</code><br><span class="muted">${escapeHtml(JSON.stringify(t.arguments))}</span></td>
+            <td><span class="badge ${t.success ? "badge-ok" : "badge-danger"}">${t.success ? "Success" : "Failed"}</span> <span class="mono muted">${t.duration_ms}ms</span></td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="3" class="muted">No tool executions recorded yet.</td></tr>`;
+
+    const chatsBody = document.getElementById("owner-chats-body");
+    chatsBody.innerHTML = (data.recent_chats || []).length
+      ? data.recent_chats
+          .map(
+            (c) => `
+          <tr>
+            <td><span class="muted">${escapeHtml(c.user_email)}</span></td>
+            <td><span class="badge ${c.role === "user" ? "badge-live" : "badge-ok"}">${escapeHtml(c.role)}</span></td>
+            <td>${escapeHtml(c.content.slice(0, 140))}${c.content.length > 140 ? "..." : ""}</td>
+            <td>${escapeHtml(c.intent)}</td>
+            <td class="mono muted">${escapeHtml(c.created_at)}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="5" class="muted">No user conversations recorded yet.</td></tr>`;
+  } catch (err) {
+    showBanner(`Owner Activity error: ${err.message}`, "error");
+  }
+}
+
 function loadAllDashboardData() {
   loadHealthAndOverview();
   loadTickets();
-  loadPromptLab();
-  loadAnalytics();
+  if (currentUser && currentUser.role === "owner") {
+    loadPromptLab();
+    loadAnalytics();
+    loadOwnerActivity();
+  }
 }
 
 async function initializeAppSession() {
@@ -962,6 +1063,13 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("auth-form").requestSubmit();
   });
 
+  document.getElementById("fill-owner-btn").addEventListener("click", () => {
+    switchAuthTab("login");
+    document.getElementById("auth-email").value = "owner@salesmate.ai";
+    document.getElementById("auth-password").value = "OwnerAdmin#2026";
+    document.getElementById("auth-form").requestSubmit();
+  });
+
   document.getElementById("logout-btn").addEventListener("click", async () => {
     await apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     setAuthToken("");
@@ -995,8 +1103,11 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("refresh-all-btn").addEventListener("click", () => {
     loadHealthAndOverview();
     loadTickets();
-    loadInsights();
-    loadAnalytics();
+    if (currentUser && currentUser.role === "owner") {
+      loadInsights();
+      loadAnalytics();
+      loadOwnerActivity();
+    }
     showToast("Dashboard data refreshed", "ok");
   });
 

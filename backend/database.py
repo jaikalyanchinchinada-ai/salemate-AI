@@ -36,6 +36,7 @@ class DatabaseManager:
         "tool_executions",
         "analytics_events",
         "prompt_evaluations",
+        "activity_logs",
     )
 
     def __init__(
@@ -207,12 +208,37 @@ class DatabaseManager:
                     executed_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS activity_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_email TEXT NOT NULL,
+                    user_name TEXT NOT NULL,
+                    user_role TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    details TEXT NOT NULL,
+                    session_id TEXT,
+                    status TEXT NOT NULL DEFAULT 'ok',
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_session_messages_sid ON session_messages(session_id, id);
                 CREATE INDEX IF NOT EXISTS idx_tool_executions_name ON tool_executions(tool_name);
                 CREATE INDEX IF NOT EXISTS idx_analytics_intent ON analytics_events(intent);
+                CREATE INDEX IF NOT EXISTS idx_activity_logs_time ON activity_logs(id DESC);
                 """
             )
+            self._ensure_column("tickets", "created_by_email", "TEXT")
+            self._ensure_column("sessions", "user_email", "TEXT")
+            self._ensure_column("tool_executions", "user_email", "TEXT")
+            self._ensure_column("analytics_events", "user_email", "TEXT")
             self._conn.commit()
+
+    def _ensure_column(self, table_name: str, column_name: str, col_def: str) -> None:
+        cols = {
+            row["name"]
+            for row in self._conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+        }
+        if column_name not in cols:
+            self._conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {col_def}")
 
     @staticmethod
     def _load_json(path: Path, default: Any) -> Any:
@@ -358,6 +384,7 @@ class DatabaseManager:
 
             self._conn.commit()
             self._ensure_demo_user()
+            self._ensure_owner_user()
 
     @staticmethod
     def _row_to_product(row: sqlite3.Row) -> dict[str, Any]:
@@ -404,6 +431,7 @@ class DatabaseManager:
             "status": row["status"],
             "created_at": row["created_at"],
             "escalated": bool(row["escalated"]),
+            "created_by_email": row["created_by_email"] if "created_by_email" in row.keys() else None,
         }
 
     @staticmethod
@@ -482,9 +510,19 @@ class DatabaseManager:
             return self._row_to_order(row) if row else None
 
     # ---- Tickets ----
-    def list_tickets(self) -> list[dict[str, Any]]:
+    def list_tickets(
+        self,
+        user_email: Optional[str] = None,
+        is_owner: bool = True,
+    ) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute("SELECT * FROM tickets ORDER BY ticket_id").fetchall()
+            if is_owner or not user_email:
+                rows = self._conn.execute("SELECT * FROM tickets ORDER BY ticket_id").fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM tickets WHERE LOWER(created_by_email) = ? ORDER BY ticket_id",
+                    (user_email.strip().lower(),),
+                ).fetchall()
             return [self._row_to_ticket(r) for r in rows]
 
     def create_ticket(
@@ -493,6 +531,7 @@ class DatabaseManager:
         issue_description: str,
         priority: str = "medium",
         escalated: bool = False,
+        created_by_email: Optional[str] = None,
     ) -> dict[str, Any]:
         with self._lock:
             existing_rows = self._conn.execute("SELECT ticket_id FROM tickets").fetchall()
@@ -508,13 +547,14 @@ class DatabaseManager:
                 "status": "open",
                 "created_at": _utc_now_iso(),
                 "escalated": bool(escalated),
+                "created_by_email": created_by_email.strip().lower() if created_by_email else None,
             }
             self._conn.execute(
                 """
                 INSERT INTO tickets (
                     ticket_id, customer_name, issue_description, priority,
-                    status, created_at, escalated
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    status, created_at, escalated, created_by_email
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ticket["ticket_id"],
@@ -524,6 +564,7 @@ class DatabaseManager:
                     ticket["status"],
                     ticket["created_at"],
                     int(ticket["escalated"]),
+                    ticket["created_by_email"],
                 ),
             )
             self._conn.commit()
@@ -616,19 +657,22 @@ class DatabaseManager:
         assistant_reply: str,
         detected_intent: str,
         max_messages: int,
+        user_email: Optional[str] = None,
     ) -> None:
         now = _utc_now_iso()
+        cleaned_email = user_email.strip().lower() if user_email else None
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO sessions (session_id, turn_count, last_intent, created_at, updated_at)
-                VALUES (?, 1, ?, ?, ?)
+                INSERT INTO sessions (session_id, turn_count, last_intent, user_email, created_at, updated_at)
+                VALUES (?, 1, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
                     turn_count = sessions.turn_count + 1,
                     last_intent = excluded.last_intent,
+                    user_email = COALESCE(sessions.user_email, excluded.user_email),
                     updated_at = excluded.updated_at
                 """,
-                (session_id, detected_intent, now, now),
+                (session_id, detected_intent, cleaned_email, now, now),
             )
             self._conn.execute(
                 "INSERT INTO session_messages (session_id, role, content, created_at) VALUES (?, 'user', ?, ?)",
@@ -638,10 +682,18 @@ class DatabaseManager:
                 "INSERT INTO session_messages (session_id, role, content, created_at) VALUES (?, 'assistant', ?, ?)",
                 (session_id, assistant_reply, now),
             )
-
-            # Keep full DB transcript? Bound active context window cleanly while keeping full DB or pruning only excess if desired
-            # Note: get_session_history already slices [-max_messages:], so keeping full session transcript in SQLite is awesome for audit!
             self._conn.commit()
+
+    def is_session_accessible(self, session_id: str, user: dict[str, Any]) -> bool:
+        if user.get("role") == "owner":
+            return True
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT user_email FROM sessions WHERE session_id = ?", (session_id,)
+            ).fetchone()
+            if not row or not row["user_email"]:
+                return True
+            return row["user_email"].lower() == (user.get("email") or "").lower()
 
     def clear_session(self, session_id: str) -> bool:
         with self._lock:
@@ -649,16 +701,32 @@ class DatabaseManager:
             self._conn.commit()
             return cur.rowcount > 0
 
-    def list_sessions_summary(self) -> list[dict[str, Any]]:
+    def list_sessions_summary(
+        self,
+        user_email: Optional[str] = None,
+        is_owner: bool = True,
+    ) -> list[dict[str, Any]]:
         with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT s.session_id, s.turn_count, s.last_intent, s.customer_id, s.updated_at,
-                       (SELECT COUNT(*) FROM session_messages m WHERE m.session_id = s.session_id) AS message_count
-                FROM sessions s
-                ORDER BY s.updated_at DESC
-                """
-            ).fetchall()
+            if is_owner or not user_email:
+                rows = self._conn.execute(
+                    """
+                    SELECT s.session_id, s.turn_count, s.last_intent, s.customer_id, s.user_email, s.updated_at,
+                           (SELECT COUNT(*) FROM session_messages m WHERE m.session_id = s.session_id) AS message_count
+                    FROM sessions s
+                    ORDER BY s.updated_at DESC
+                    """
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    """
+                    SELECT s.session_id, s.turn_count, s.last_intent, s.customer_id, s.user_email, s.updated_at,
+                           (SELECT COUNT(*) FROM session_messages m WHERE m.session_id = s.session_id) AS message_count
+                    FROM sessions s
+                    WHERE LOWER(s.user_email) = ?
+                    ORDER BY s.updated_at DESC
+                    """,
+                    (user_email.strip().lower(),),
+                ).fetchall()
             result = []
             for r in rows:
                 customer = None
@@ -674,6 +742,7 @@ class DatabaseManager:
                         "message_count": r["message_count"],
                         "turn_count": r["turn_count"],
                         "last_intent": r["last_intent"],
+                        "user_email": r["user_email"],
                         "customer": customer,
                         "updated_at": r["updated_at"],
                     }
@@ -694,14 +763,16 @@ class DatabaseManager:
         usage: dict[str, int],
         had_api_error: bool = False,
         session_id: Optional[str] = None,
+        user_email: Optional[str] = None,
     ) -> None:
         now = _utc_now_iso()
+        cleaned_email = user_email.strip().lower() if user_email else None
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO analytics_events (
-                    session_id, intent, escalated, input_tokens, output_tokens, had_api_error, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    session_id, intent, escalated, input_tokens, output_tokens, had_api_error, user_email, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -710,6 +781,7 @@ class DatabaseManager:
                     int(usage.get("input_tokens", 0) or 0),
                     int(usage.get("output_tokens", 0) or 0),
                     int(bool(had_api_error)),
+                    cleaned_email,
                     now,
                 ),
             )
@@ -718,8 +790,8 @@ class DatabaseManager:
                 self._conn.execute(
                     """
                     INSERT INTO tool_executions (
-                        session_id, tool_name, arguments_json, success, result_json, duration_ms, error, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        session_id, tool_name, arguments_json, success, result_json, duration_ms, error, user_email, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         session_id,
@@ -729,6 +801,7 @@ class DatabaseManager:
                         json.dumps(t.get("result", {})),
                         float(t.get("duration_ms", 0.0) or 0.0),
                         t.get("error"),
+                        cleaned_email,
                         now,
                     ),
                 )
@@ -839,6 +912,122 @@ class DatabaseManager:
                 "total_records": sum(tables.values()),
             }
 
+    # ---- Owner Audit Trail & Monitoring ----
+    def log_activity(
+        self,
+        user_email: str,
+        user_name: str,
+        user_role: str,
+        action: str,
+        details: str,
+        session_id: Optional[str] = None,
+        status: str = "ok",
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO activity_logs (
+                    user_email, user_name, user_role, action, details, session_id, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    user_email.strip().lower(),
+                    user_name.strip(),
+                    user_role.strip(),
+                    action.strip(),
+                    details.strip(),
+                    session_id,
+                    status,
+                    _utc_now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def get_owner_activity_report(self, limit: int = 60) -> dict[str, Any]:
+        with self._lock:
+            act_rows = self._conn.execute(
+                "SELECT * FROM activity_logs ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            activities = [
+                {
+                    "id": r["id"],
+                    "user_email": r["user_email"],
+                    "user_name": r["user_name"],
+                    "user_role": r["user_role"],
+                    "action": r["action"],
+                    "details": r["details"],
+                    "session_id": r["session_id"],
+                    "status": r["status"],
+                    "created_at": r["created_at"],
+                }
+                for r in act_rows
+            ]
+
+            chat_rows = self._conn.execute(
+                """
+                SELECT m.id, m.session_id, m.role, m.content, m.created_at,
+                       s.user_email, s.last_intent
+                FROM session_messages m
+                LEFT JOIN sessions s ON s.session_id = m.session_id
+                ORDER BY m.id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            recent_chats = [
+                {
+                    "id": r["id"],
+                    "session_id": r["session_id"],
+                    "user_email": r["user_email"] or "anonymous",
+                    "role": r["role"],
+                    "content": r["content"],
+                    "intent": r["last_intent"] or "General support",
+                    "created_at": r["created_at"],
+                }
+                for r in chat_rows
+            ]
+
+            tool_rows = self._conn.execute(
+                "SELECT * FROM tool_executions ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            recent_tools = [
+                {
+                    "id": r["id"],
+                    "session_id": r["session_id"],
+                    "user_email": r["user_email"] or "anonymous",
+                    "tool_name": r["tool_name"],
+                    "arguments": json.loads(r["arguments_json"]),
+                    "success": bool(r["success"]),
+                    "duration_ms": r["duration_ms"],
+                    "error": r["error"],
+                    "created_at": r["created_at"],
+                }
+                for r in tool_rows
+            ]
+
+            user_rows = self._conn.execute(
+                "SELECT user_id, full_name, email, role, is_demo, email_verified, created_at FROM users ORDER BY created_at DESC"
+            ).fetchall()
+            users = [
+                {
+                    "user_id": r["user_id"],
+                    "full_name": r["full_name"],
+                    "email": r["email"],
+                    "role": r["role"],
+                    "is_demo": bool(r["is_demo"]),
+                    "email_verified": bool(r["email_verified"]),
+                    "created_at": r["created_at"],
+                }
+                for r in user_rows
+            ]
+
+            return {
+                "activities": activities,
+                "recent_chats": recent_chats,
+                "recent_tools": recent_tools,
+                "users": users,
+            }
+
     # ---- Authentication (Salted PBKDF2-SHA256 + Persistent Tokens & OTPs) ----
     @staticmethod
     def _hash_password(password: str, salt: str) -> str:
@@ -853,10 +1042,15 @@ class DatabaseManager:
     def _ensure_demo_user(self) -> None:
         with self._lock:
             demo_email = settings.demo_user_email.strip().lower()
-            exists = self._conn.execute(
-                "SELECT 1 FROM users WHERE email = ?", (demo_email,)
+            existing = self._conn.execute(
+                "SELECT user_id, role FROM users WHERE email = ?", (demo_email,)
             ).fetchone()
-            if exists:
+            if existing:
+                if existing["role"] != "user":
+                    self._conn.execute(
+                        "UPDATE users SET role = 'user' WHERE email = ?", (demo_email,)
+                    )
+                    self._conn.commit()
                 return
             salt = secrets.token_hex(16)
             self._conn.execute(
@@ -868,13 +1062,49 @@ class DatabaseManager:
                 """,
                 (
                     "USR-DEMO-01",
-                    "QA Demo Reviewer",
+                    "Customer Demo User",
                     demo_email,
-                    "reviewer",
+                    "user",
                     1,
                     1,
                     salt,
                     self._hash_password(settings.demo_user_password, salt),
+                    _utc_now_iso(),
+                ),
+            )
+            self._conn.commit()
+
+    def _ensure_owner_user(self) -> None:
+        with self._lock:
+            owner_email = settings.owner_email.strip().lower()
+            existing = self._conn.execute(
+                "SELECT user_id, role FROM users WHERE email = ?", (owner_email,)
+            ).fetchone()
+            if existing:
+                if existing["role"] != "owner":
+                    self._conn.execute(
+                        "UPDATE users SET role = 'owner', email_verified = 1 WHERE email = ?",
+                        (owner_email,),
+                    )
+                    self._conn.commit()
+                return
+            salt = secrets.token_hex(16)
+            self._conn.execute(
+                """
+                INSERT INTO users (
+                    user_id, full_name, email, role, is_demo, email_verified,
+                    salt, password_hash, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "USR-OWNER-01",
+                    "Website Owner",
+                    owner_email,
+                    "owner",
+                    0,
+                    1,
+                    salt,
+                    self._hash_password(settings.owner_password, salt),
                     _utc_now_iso(),
                 ),
             )

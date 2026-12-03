@@ -355,6 +355,16 @@ code {
   border: 1px solid rgba(52, 211, 153, 0.35);
 }
 
+.owner-chip {
+  font-size: 0.62rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.34);
+  color: #c7d2fe;
+  border: 1px solid rgba(165, 180, 252, 0.45);
+}
+
 .user-email {
   color: #94a3b8;
   font-size: 0.72rem;

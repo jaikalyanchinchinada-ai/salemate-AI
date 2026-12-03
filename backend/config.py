@@ -77,11 +77,14 @@ class Settings:
     auth_required: bool = True
     demo_user_email: str = "demo.reviewer@gmail.com"
     demo_user_password: str = "SalesMate#2026"
+    owner_email: str = "owner@salesmate.ai"
+    owner_password: str = "OwnerAdmin#2026"
     smtp_host: str = "smtp.gmail.com"
     smtp_port: int = 587
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from: str = ""
+    db_path: Path | None = None
 
     @property
     def has_smtp_configured(self) -> bool:
@@ -135,6 +138,7 @@ class Settings:
 
 def get_settings() -> Settings:
     load_dotenv(BASE_DIR / ".env", override=False)
+    raw_db_path = os.getenv("DB_PATH", "").strip()
     return Settings(
         anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
         claude_model=os.getenv("CLAUDE_MODEL", "claude-sonnet-4-20250514").strip()
@@ -153,6 +157,10 @@ def get_settings() -> Settings:
         or "demo.reviewer@gmail.com",
         demo_user_password=os.getenv("DEMO_USER_PASSWORD", "SalesMate#2026").strip()
         or "SalesMate#2026",
+        owner_email=os.getenv("OWNER_EMAIL", "owner@salesmate.ai").strip().lower()
+        or "owner@salesmate.ai",
+        owner_password=os.getenv("OWNER_PASSWORD", "OwnerAdmin#2026").strip()
+        or "OwnerAdmin#2026",
         smtp_host=os.getenv("SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com",
         smtp_port=_safe_int("SMTP_PORT", 587, 1, 65535),
         smtp_user=os.getenv("SMTP_USER", "").strip(),
@@ -161,6 +169,7 @@ def get_settings() -> Settings:
         base_dir=BASE_DIR,
         data_dir=BASE_DIR / "data",
         evaluations_dir=BASE_DIR / "evaluations",
+        db_path=Path(raw_db_path).expanduser() if raw_db_path else None,
     )
 
 

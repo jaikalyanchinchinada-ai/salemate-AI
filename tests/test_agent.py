@@ -392,34 +392,78 @@ def test_fastapi_endpoints_and_auth_integration(
     me = client.get("/api/auth/me", headers=headers)
     assert me.status_code == 200
     assert me.json()["email"] == settings.demo_user_email
+    assert me.json()["role"] == "user"
 
+    # Regular customer can access user-scoped routes
     assert client.get("/api/products", headers=headers).status_code == 200
     assert client.get("/api/orders", headers=headers).status_code == 200
     assert client.get("/api/tickets", headers=headers).status_code == 200
-    assert client.get("/api/customers", headers=headers).status_code == 200
-    assert client.get("/api/analytics", headers=headers).status_code == 200
-    db_ov = client.get("/api/database", headers=headers)
-    assert db_ov.status_code == 200
-    assert db_ov.json()["engine"] == "SQLite 3 (WAL)"
-    assert "tool_executions" in db_ov.json()["tables"]
     assert client.get("/api/sessions/nonexistent", headers=headers).status_code == 200
-    assert client.get("/api/prompts", headers=headers).status_code == 200
 
-    det_compare = client.post(
-        "/api/prompts/compare",
-        json={"mode": "deterministic_preview"},
-        headers=headers,
+    # Regular customer is blocked from owner-only database, leads, analytics, prompts, and activity routes
+    assert client.get("/api/customers", headers=headers).status_code == 403
+    assert client.get("/api/analytics", headers=headers).status_code == 403
+    assert client.get("/api/database", headers=headers).status_code == 403
+    assert client.get("/api/owner/activity", headers=headers).status_code == 403
+    assert client.get("/api/prompts", headers=headers).status_code == 403
+    assert (
+        client.post(
+            "/api/prompts/compare",
+            json={"mode": "deterministic_preview"},
+            headers=headers,
+        ).status_code
+        == 403
     )
-    assert det_compare.status_code == 200
-    assert det_compare.json()["mode"] == "deterministic_preview"
 
     oversized = client.post("/chat", json={"message": "x" * 2001}, headers=headers)
     assert oversized.status_code == 422
 
-    # Logout revokes token
+    # Logout revokes customer token
     logout = client.post("/api/auth/logout", headers=headers)
     assert logout.status_code == 200
     assert client.get("/api/auth/me", headers=headers).status_code == 401
+
+    # Website Owner login can inspect database, analytics, prompts, and all user activity
+    owner_login = client.post(
+        "/api/auth/login",
+        json={"email": settings.owner_email, "password": settings.owner_password},
+    )
+    assert owner_login.status_code == 200
+    owner_token = owner_login.json()["access_token"]
+    owner_headers = {"Authorization": f"Bearer {owner_token}"}
+
+    owner_me = client.get("/api/auth/me", headers=owner_headers)
+    assert owner_me.status_code == 200
+    assert owner_me.json()["email"] == settings.owner_email
+    assert owner_me.json()["role"] == "owner"
+
+    assert client.get("/api/customers", headers=owner_headers).status_code == 200
+    assert client.get("/api/analytics", headers=owner_headers).status_code == 200
+
+    db_ov = client.get("/api/database", headers=owner_headers)
+    assert db_ov.status_code == 200
+    assert db_ov.json()["engine"] == "SQLite 3 (WAL)"
+    assert "tool_executions" in db_ov.json()["tables"]
+    assert "activity_logs" in db_ov.json()["tables"]
+
+    activity_resp = client.get("/api/owner/activity", headers=owner_headers)
+    assert activity_resp.status_code == 200
+    action_names = [row["action"] for row in activity_resp.json()["activities"]]
+    assert "ACCESS_DENIED" in action_names
+    assert "USER_LOGIN" in action_names
+
+    assert client.get("/api/prompts", headers=owner_headers).status_code == 200
+    det_compare = client.post(
+        "/api/prompts/compare",
+        json={"mode": "deterministic_preview"},
+        headers=owner_headers,
+    )
+    assert det_compare.status_code == 200
+    assert det_compare.json()["mode"] == "deterministic_preview"
+
+    owner_logout = client.post("/api/auth/logout", headers=owner_headers)
+    assert owner_logout.status_code == 200
+    assert client.get("/api/auth/me", headers=owner_headers).status_code == 401
 
 
 class FakeHTTPResponse:
