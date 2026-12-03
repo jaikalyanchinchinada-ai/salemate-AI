@@ -353,6 +353,17 @@ async def get_sessions(_user: dict[str, Any] = Depends(require_auth)) -> dict[st
     return {"sessions": db.list_sessions_summary()}
 
 
+@app.get("/api/sessions/{session_id}")
+async def get_session_messages(
+    session_id: str,
+    _user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
+    return {
+        "session_id": session_id,
+        "messages": db.get_session_history(session_id, max_messages=100),
+    }
+
+
 @app.delete("/api/sessions/{session_id}")
 async def delete_session(
     session_id: str,
@@ -367,12 +378,17 @@ async def get_analytics(_user: dict[str, Any] = Depends(require_auth)) -> dict[s
     return db.get_analytics_snapshot()
 
 
+@app.get("/api/database")
+async def get_database_overview(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
+    return db.get_database_overview()
+
+
 @app.get("/api/prompts")
 async def get_prompt_lab_data(_user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
     cases = load_test_cases()
+    last_run = db.get_latest_prompt_evaluation()
     last_run_path = settings.evaluations_dir / "last_run.json"
-    last_run = None
-    if last_run_path.exists():
+    if last_run is None and last_run_path.exists():
         try:
             last_run = json.loads(last_run_path.read_text(encoding="utf-8"))
         except Exception:
@@ -447,9 +463,10 @@ async def compare_prompts(
 
     report = run_live_comparison(
         cases=selected_cases,
-        db=DatabaseManager(data_dir=settings.data_dir),
+        db=DatabaseManager(data_dir=settings.data_dir, db_path=":memory:"),
         app_settings=settings,
     )
+    db.save_prompt_evaluation(report)
     last_run_path = settings.evaluations_dir / "last_run.json"
     last_run_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report

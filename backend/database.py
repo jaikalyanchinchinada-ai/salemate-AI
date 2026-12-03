@@ -1,4 +1,4 @@
-"""Thread-safe JSON mock database and session memory manager."""
+"""Thread-safe SQLite database and JSON seed manager storing all SalesMate AI data persistently."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
@@ -20,9 +21,28 @@ def _utc_now_iso() -> str:
 
 
 class DatabaseManager:
-    """Manages mock JSON datasets, local ticket persistence, sessions, and analytics."""
+    """Persists products, orders, tickets, customers, users, auth tokens, sessions, tool logs, analytics, and evaluations in SQLite."""
 
-    def __init__(self, data_dir: Optional[Path] = None) -> None:
+    _ALL_TABLES = (
+        "products",
+        "orders",
+        "tickets",
+        "customers",
+        "users",
+        "auth_tokens",
+        "pending_verifications",
+        "sessions",
+        "session_messages",
+        "tool_executions",
+        "analytics_events",
+        "prompt_evaluations",
+    )
+
+    def __init__(
+        self,
+        data_dir: Optional[Path] = None,
+        db_path: Optional[Path | str] = None,
+    ) -> None:
         self.data_dir = Path(data_dir) if data_dir else settings.data_dir
         self._lock = threading.RLock()
 
@@ -31,52 +51,168 @@ class DatabaseManager:
         self.tickets_path = self.data_dir / "tickets.json"
         self.users_path = self.data_dir / "users.json"
 
-        self._products: list[dict[str, Any]] = self._load_json(self.products_path, [])
-        self._orders: list[dict[str, Any]] = self._load_json(self.orders_path, [])
-        self._tickets: list[dict[str, Any]] = self._load_json(self.tickets_path, [])
-        self._users: list[dict[str, Any]] = self._load_json(self.users_path, [])
-        self._auth_tokens: dict[str, dict[str, Any]] = {}
-        self._pending_verifications: dict[str, dict[str, Any]] = {}
-        self._ensure_demo_user()
+        if db_path == ":memory:":
+            self.db_path: Path | str = ":memory:"
+            self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+        else:
+            target_db = Path(db_path) if db_path else (self.data_dir / "salesmate.db")
+            target_db.parent.mkdir(parents=True, exist_ok=True)
+            self.db_path = target_db
+            self._conn = sqlite3.connect(str(target_db), check_same_thread=False)
 
-        # Session memory: session_id -> list of {role, content}
-        self._sessions: dict[str, list[dict[str, Any]]] = {}
-        # Session metadata & captured customer profiles
-        self._session_meta: dict[str, dict[str, Any]] = {}
-        self._customers: list[dict[str, Any]] = [
-            {
-                "customer_id": "CUST-SAMPLE-01",
-                "name": "Aarav Sharma",
-                "email": "aarav.sharma@example.com",
-                "phone": "+91-98000-11111",
-                "requirement": "Noise-cancelling headphones for remote meetings",
-                "captured_at": "2026-11-28T09:00:00Z",
-                "session_id": "sample-session-1",
-                "is_sample": True,
-            },
-            {
-                "customer_id": "CUST-SAMPLE-02",
-                "name": "Priya Nair",
-                "email": "priya.nair@example.com",
-                "phone": "+91-98000-22222",
-                "requirement": "Lightweight 14-inch laptop for software development",
-                "captured_at": "2026-11-29T12:30:00Z",
-                "session_id": "sample-session-2",
-                "is_sample": True,
-            },
-        ]
+        self._conn.row_factory = sqlite3.Row
+        self._init_schema()
+        self._seed_initial_data()
 
-        self._analytics: dict[str, Any] = {
-            "total_chats": 0,
-            "total_tool_calls": 0,
-            "tool_failures": 0,
-            "escalations": 0,
-            "api_errors": 0,
-            "intent_counts": {},
-            "tool_counts": {},
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-        }
+    def _init_schema(self) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            if self.db_path != ":memory:":
+                cur.execute("PRAGMA journal_mode=WAL;")
+            cur.execute("PRAGMA foreign_keys=ON;")
+            cur.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS products (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    price REAL NOT NULL,
+                    currency TEXT NOT NULL,
+                    in_stock INTEGER NOT NULL,
+                    stock_count INTEGER NOT NULL,
+                    rating REAL NOT NULL,
+                    warranty TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    specs_json TEXT NOT NULL,
+                    best_for_json TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS orders (
+                    order_id TEXT PRIMARY KEY,
+                    customer_name TEXT NOT NULL,
+                    product_id TEXT NOT NULL,
+                    product_name TEXT NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    total_amount REAL NOT NULL,
+                    status TEXT NOT NULL,
+                    order_date TEXT NOT NULL,
+                    estimated_delivery TEXT,
+                    delivered_date TEXT,
+                    tracking_number TEXT,
+                    shipping_carrier TEXT,
+                    notes TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS tickets (
+                    ticket_id TEXT PRIMARY KEY,
+                    customer_name TEXT NOT NULL,
+                    issue_description TEXT NOT NULL,
+                    priority TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    escalated INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS customers (
+                    customer_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    phone TEXT NOT NULL,
+                    requirement TEXT NOT NULL,
+                    captured_at TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    is_sample INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id TEXT PRIMARY KEY,
+                    full_name TEXT NOT NULL,
+                    email TEXT NOT NULL UNIQUE,
+                    role TEXT NOT NULL,
+                    is_demo INTEGER NOT NULL DEFAULT 0,
+                    email_verified INTEGER NOT NULL DEFAULT 1,
+                    salt TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS auth_tokens (
+                    token TEXT PRIMARY KEY,
+                    user_json TEXT NOT NULL,
+                    expires_at REAL NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS pending_verifications (
+                    email TEXT PRIMARY KEY,
+                    full_name TEXT NOT NULL,
+                    salt TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    code_salt TEXT NOT NULL,
+                    code_hash TEXT NOT NULL,
+                    expires_at REAL NOT NULL,
+                    last_sent_at REAL NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS sessions (
+                    session_id TEXT PRIMARY KEY,
+                    turn_count INTEGER NOT NULL DEFAULT 0,
+                    last_intent TEXT NOT NULL DEFAULT 'General support',
+                    customer_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS session_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS tool_executions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT,
+                    tool_name TEXT NOT NULL,
+                    arguments_json TEXT NOT NULL,
+                    success INTEGER NOT NULL,
+                    result_json TEXT NOT NULL,
+                    duration_ms REAL NOT NULL,
+                    error TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS analytics_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT,
+                    intent TEXT NOT NULL,
+                    escalated INTEGER NOT NULL DEFAULT 0,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    had_api_error INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS prompt_evaluations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    mode TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    cases_evaluated INTEGER NOT NULL,
+                    summary_json TEXT NOT NULL,
+                    report_json TEXT NOT NULL,
+                    executed_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_session_messages_sid ON session_messages(session_id, id);
+                CREATE INDEX IF NOT EXISTS idx_tool_executions_name ON tool_executions(tool_name);
+                CREATE INDEX IF NOT EXISTS idx_analytics_intent ON analytics_events(intent);
+                """
+            )
+            self._conn.commit()
 
     @staticmethod
     def _load_json(path: Path, default: Any) -> Any:
@@ -85,32 +221,231 @@ class DatabaseManager:
         with path.open("r", encoding="utf-8") as f:
             return json.load(f)
 
-    def _save_tickets(self) -> None:
+    def _table_empty(self, table_name: str) -> bool:
+        row = self._conn.execute(f"SELECT COUNT(*) AS cnt FROM {table_name}").fetchone()
+        return (row["cnt"] if row else 0) == 0
+
+    def _seed_initial_data(self) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+
+            if self._table_empty("products"):
+                for p in self._load_json(self.products_path, []):
+                    cur.execute(
+                        """
+                        INSERT OR IGNORE INTO products (
+                            id, name, category, price, currency, in_stock, stock_count,
+                            rating, warranty, description, specs_json, best_for_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            p["id"],
+                            p["name"],
+                            p["category"],
+                            float(p["price"]),
+                            p.get("currency", "USD"),
+                            int(bool(p.get("in_stock", True))),
+                            int(p.get("stock_count", 0)),
+                            float(p.get("rating", 0.0)),
+                            p.get("warranty", ""),
+                            p.get("description", ""),
+                            json.dumps(p.get("specs", {})),
+                            json.dumps(p.get("best_for", [])),
+                        ),
+                    )
+
+            if self._table_empty("orders"):
+                for o in self._load_json(self.orders_path, []):
+                    cur.execute(
+                        """
+                        INSERT OR IGNORE INTO orders (
+                            order_id, customer_name, product_id, product_name, quantity,
+                            total_amount, status, order_date, estimated_delivery,
+                            delivered_date, tracking_number, shipping_carrier, notes
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            o["order_id"],
+                            o["customer_name"],
+                            o["product_id"],
+                            o["product_name"],
+                            int(o.get("quantity", 1)),
+                            float(o.get("total_amount", 0.0)),
+                            o["status"],
+                            o["order_date"],
+                            o.get("estimated_delivery"),
+                            o.get("delivered_date"),
+                            o.get("tracking_number"),
+                            o.get("shipping_carrier"),
+                            o.get("notes"),
+                        ),
+                    )
+
+            if self._table_empty("tickets"):
+                for t in self._load_json(self.tickets_path, []):
+                    cur.execute(
+                        """
+                        INSERT OR IGNORE INTO tickets (
+                            ticket_id, customer_name, issue_description, priority,
+                            status, created_at, escalated
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            t["ticket_id"],
+                            t["customer_name"],
+                            t["issue_description"],
+                            t.get("priority", "medium"),
+                            t.get("status", "open"),
+                            t.get("created_at", _utc_now_iso()),
+                            int(bool(t.get("escalated", False))),
+                        ),
+                    )
+
+            if self._table_empty("customers"):
+                sample_customers = [
+                    (
+                        "CUST-SAMPLE-01",
+                        "Aarav Sharma",
+                        "aarav.sharma@example.com",
+                        "+91-98000-11111",
+                        "Noise-cancelling headphones for remote meetings",
+                        "2026-11-28T09:00:00Z",
+                        "sample-session-1",
+                        1,
+                    ),
+                    (
+                        "CUST-SAMPLE-02",
+                        "Priya Nair",
+                        "priya.nair@example.com",
+                        "+91-98000-22222",
+                        "Lightweight 14-inch laptop for software development",
+                        "2026-11-29T12:30:00Z",
+                        "sample-session-2",
+                        1,
+                    ),
+                ]
+                cur.executemany(
+                    """
+                    INSERT OR IGNORE INTO customers (
+                        customer_id, name, email, phone, requirement,
+                        captured_at, session_id, is_sample
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    sample_customers,
+                )
+
+            # Migrate existing local users.json entries (if any) into SQLite
+            for u in self._load_json(self.users_path, []):
+                cur.execute(
+                    """
+                    INSERT OR IGNORE INTO users (
+                        user_id, full_name, email, role, is_demo, email_verified,
+                        salt, password_hash, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        u["user_id"],
+                        u["full_name"],
+                        u["email"].strip().lower(),
+                        u.get("role", "user"),
+                        int(bool(u.get("is_demo", False))),
+                        int(bool(u.get("email_verified", True))),
+                        u["salt"],
+                        u["password_hash"],
+                        u.get("created_at", _utc_now_iso()),
+                    ),
+                )
+
+            self._conn.commit()
+            self._ensure_demo_user()
+
+    @staticmethod
+    def _row_to_product(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "category": row["category"],
+            "price": row["price"],
+            "currency": row["currency"],
+            "in_stock": bool(row["in_stock"]),
+            "stock_count": row["stock_count"],
+            "rating": row["rating"],
+            "warranty": row["warranty"],
+            "description": row["description"],
+            "specs": json.loads(row["specs_json"]),
+            "best_for": json.loads(row["best_for_json"]),
+        }
+
+    @staticmethod
+    def _row_to_order(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "order_id": row["order_id"],
+            "customer_name": row["customer_name"],
+            "product_id": row["product_id"],
+            "product_name": row["product_name"],
+            "quantity": row["quantity"],
+            "total_amount": row["total_amount"],
+            "status": row["status"],
+            "order_date": row["order_date"],
+            "estimated_delivery": row["estimated_delivery"],
+            "delivered_date": row["delivered_date"],
+            "tracking_number": row["tracking_number"],
+            "shipping_carrier": row["shipping_carrier"],
+            "notes": row["notes"],
+        }
+
+    @staticmethod
+    def _row_to_ticket(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "ticket_id": row["ticket_id"],
+            "customer_name": row["customer_name"],
+            "issue_description": row["issue_description"],
+            "priority": row["priority"],
+            "status": row["status"],
+            "created_at": row["created_at"],
+            "escalated": bool(row["escalated"]),
+        }
+
+    @staticmethod
+    def _row_to_customer(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "customer_id": row["customer_id"],
+            "name": row["name"],
+            "email": row["email"],
+            "phone": row["phone"],
+            "requirement": row["requirement"],
+            "captured_at": row["captured_at"],
+            "session_id": row["session_id"],
+            "is_sample": bool(row["is_sample"]),
+        }
+
+    def _save_tickets_json_mirror(self) -> None:
+        if self.db_path == ":memory:":
+            return
         self.tickets_path.parent.mkdir(parents=True, exist_ok=True)
+        tickets = self.list_tickets()
         with self.tickets_path.open("w", encoding="utf-8") as f:
-            json.dump(self._tickets, f, indent=2)
+            json.dump(tickets, f, indent=2)
 
     # ---- Products ----
     def list_products(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [dict(p) for p in self._products]
+            rows = self._conn.execute("SELECT * FROM products ORDER BY id").fetchall()
+            return [self._row_to_product(r) for r in rows]
 
     def find_products(self, query: str) -> list[dict[str, Any]]:
         q = query.strip().lower()
         if not q:
             return []
         with self._lock:
-            exact = [
-                p
-                for p in self._products
-                if p["id"].lower() == q or p["name"].lower() == q
-            ]
+            products = self.list_products()
+            exact = [p for p in products if p["id"].lower() == q or p["name"].lower() == q]
             if exact:
-                return [dict(p) for p in exact]
+                return exact
 
             tokens = [t for t in q.replace("-", " ").split() if len(t) > 1]
             scored: list[tuple[int, dict[str, Any]]] = []
-            for p in self._products:
+            for p in products:
                 haystack = " ".join(
                     [
                         p["id"],
@@ -128,27 +463,29 @@ class DatabaseManager:
                         scored.append((hits, p))
 
             scored.sort(key=lambda item: item[0], reverse=True)
-            return [dict(item[1]) for item in scored]
+            return [item[1] for item in scored]
 
     # ---- Orders ----
     def list_orders(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [dict(o) for o in self._orders]
+            rows = self._conn.execute("SELECT * FROM orders ORDER BY order_id").fetchall()
+            return [self._row_to_order(r) for r in rows]
 
     def find_order(self, order_id: str) -> Optional[dict[str, Any]]:
         target = order_id.strip().upper()
         if not target:
             return None
         with self._lock:
-            for order in self._orders:
-                if order["order_id"].upper() == target:
-                    return dict(order)
-        return None
+            row = self._conn.execute(
+                "SELECT * FROM orders WHERE UPPER(order_id) = ?", (target,)
+            ).fetchone()
+            return self._row_to_order(row) if row else None
 
     # ---- Tickets ----
     def list_tickets(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [dict(t) for t in self._tickets]
+            rows = self._conn.execute("SELECT * FROM tickets ORDER BY ticket_id").fetchall()
+            return [self._row_to_ticket(r) for r in rows]
 
     def create_ticket(
         self,
@@ -158,8 +495,9 @@ class DatabaseManager:
         escalated: bool = False,
     ) -> dict[str, Any]:
         with self._lock:
-            next_num = 2001 + len(self._tickets)
-            existing_ids = {t["ticket_id"] for t in self._tickets}
+            existing_rows = self._conn.execute("SELECT ticket_id FROM tickets").fetchall()
+            existing_ids = {r["ticket_id"] for r in existing_rows}
+            next_num = 2001 + len(existing_ids)
             while f"TKT-{next_num}" in existing_ids:
                 next_num += 1
             ticket = {
@@ -169,16 +507,34 @@ class DatabaseManager:
                 "priority": priority.lower().strip(),
                 "status": "open",
                 "created_at": _utc_now_iso(),
-                "escalated": escalated,
+                "escalated": bool(escalated),
             }
-            self._tickets.append(ticket)
-            self._save_tickets()
-            return dict(ticket)
+            self._conn.execute(
+                """
+                INSERT INTO tickets (
+                    ticket_id, customer_name, issue_description, priority,
+                    status, created_at, escalated
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ticket["ticket_id"],
+                    ticket["customer_name"],
+                    ticket["issue_description"],
+                    ticket["priority"],
+                    ticket["status"],
+                    ticket["created_at"],
+                    int(ticket["escalated"]),
+                ),
+            )
+            self._conn.commit()
+            self._save_tickets_json_mirror()
+            return ticket
 
     # ---- Customers ----
     def list_customers(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [dict(c) for c in self._customers]
+            rows = self._conn.execute("SELECT * FROM customers ORDER BY captured_at, customer_id").fetchall()
+            return [self._row_to_customer(r) for r in rows]
 
     def save_customer(
         self,
@@ -189,9 +545,17 @@ class DatabaseManager:
         session_id: Optional[str] = None,
     ) -> dict[str, Any]:
         with self._lock:
-            next_num = len(self._customers) + 1
+            count_row = self._conn.execute("SELECT COUNT(*) AS cnt FROM customers").fetchone()
+            next_num = (count_row["cnt"] if count_row else 0) + 1
+            cid = f"CUST-{next_num:04d}"
+            while self._conn.execute(
+                "SELECT 1 FROM customers WHERE customer_id = ?", (cid,)
+            ).fetchone():
+                next_num += 1
+                cid = f"CUST-{next_num:04d}"
+
             record = {
-                "customer_id": f"CUST-{next_num:04d}",
+                "customer_id": cid,
                 "name": name.strip(),
                 "email": email.strip(),
                 "phone": phone.strip(),
@@ -200,22 +564,50 @@ class DatabaseManager:
                 "session_id": session_id or "direct",
                 "is_sample": False,
             }
-            self._customers.append(record)
+            self._conn.execute(
+                """
+                INSERT INTO customers (
+                    customer_id, name, email, phone, requirement,
+                    captured_at, session_id, is_sample
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["customer_id"],
+                    record["name"],
+                    record["email"],
+                    record["phone"],
+                    record["requirement"],
+                    record["captured_at"],
+                    record["session_id"],
+                    0,
+                ),
+            )
             if session_id:
-                meta = self._session_meta.setdefault(session_id, {})
-                meta["customer"] = record
-            return dict(record)
+                now = _utc_now_iso()
+                self._conn.execute(
+                    """
+                    INSERT INTO sessions (session_id, turn_count, last_intent, customer_id, created_at, updated_at)
+                    VALUES (?, 0, 'General support', ?, ?, ?)
+                    ON CONFLICT(session_id) DO UPDATE SET customer_id = excluded.customer_id, updated_at = excluded.updated_at
+                    """,
+                    (session_id, record["customer_id"], now, now),
+                )
+            self._conn.commit()
+            return record
 
-    # ---- Sessions ----
+    # ---- Sessions & Messages ----
     def get_session_history(self, session_id: str, max_messages: int) -> list[dict[str, Any]]:
         with self._lock:
-            history = self._sessions.get(session_id, [])
+            rows = self._conn.execute(
+                "SELECT role, content FROM session_messages WHERE session_id = ? ORDER BY id ASC",
+                (session_id,),
+            ).fetchall()
+            history = [{"role": r["role"], "content": r["content"]} for r in rows]
             if len(history) > max_messages:
                 history = history[-max_messages:]
-                # Ensure history starts with a user message to preserve Anthropic turn structure
                 while history and history[0].get("role") != "user":
                     history = history[1:]
-            return [dict(msg) for msg in history]
+            return history
 
     def append_session_turn(
         self,
@@ -225,53 +617,75 @@ class DatabaseManager:
         detected_intent: str,
         max_messages: int,
     ) -> None:
+        now = _utc_now_iso()
         with self._lock:
-            history = self._sessions.setdefault(session_id, [])
-            history.append({"role": "user", "content": user_message})
-            history.append({"role": "assistant", "content": assistant_reply})
-            if len(history) > max_messages:
-                trimmed = history[-max_messages:]
-                while trimmed and trimmed[0].get("role") != "user":
-                    trimmed = trimmed[1:]
-                self._sessions[session_id] = trimmed
-
-            meta = self._session_meta.setdefault(
-                session_id,
-                {"created_at": _utc_now_iso(), "turn_count": 0, "last_intent": "General support"},
+            self._conn.execute(
+                """
+                INSERT INTO sessions (session_id, turn_count, last_intent, created_at, updated_at)
+                VALUES (?, 1, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    turn_count = sessions.turn_count + 1,
+                    last_intent = excluded.last_intent,
+                    updated_at = excluded.updated_at
+                """,
+                (session_id, detected_intent, now, now),
             )
-            meta["turn_count"] = meta.get("turn_count", 0) + 1
-            meta["last_intent"] = detected_intent
-            meta["updated_at"] = _utc_now_iso()
+            self._conn.execute(
+                "INSERT INTO session_messages (session_id, role, content, created_at) VALUES (?, 'user', ?, ?)",
+                (session_id, user_message, now),
+            )
+            self._conn.execute(
+                "INSERT INTO session_messages (session_id, role, content, created_at) VALUES (?, 'assistant', ?, ?)",
+                (session_id, assistant_reply, now),
+            )
+
+            # Keep full DB transcript? Bound active context window cleanly while keeping full DB or pruning only excess if desired
+            # Note: get_session_history already slices [-max_messages:], so keeping full session transcript in SQLite is awesome for audit!
+            self._conn.commit()
 
     def clear_session(self, session_id: str) -> bool:
         with self._lock:
-            existed = session_id in self._sessions
-            self._sessions.pop(session_id, None)
-            self._session_meta.pop(session_id, None)
-            return existed
+            cur = self._conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def list_sessions_summary(self) -> list[dict[str, Any]]:
         with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT s.session_id, s.turn_count, s.last_intent, s.customer_id, s.updated_at,
+                       (SELECT COUNT(*) FROM session_messages m WHERE m.session_id = s.session_id) AS message_count
+                FROM sessions s
+                ORDER BY s.updated_at DESC
+                """
+            ).fetchall()
             result = []
-            for sid, msgs in self._sessions.items():
-                meta = self._session_meta.get(sid, {})
+            for r in rows:
+                customer = None
+                if r["customer_id"]:
+                    crow = self._conn.execute(
+                        "SELECT * FROM customers WHERE customer_id = ?", (r["customer_id"],)
+                    ).fetchone()
+                    if crow:
+                        customer = self._row_to_customer(crow)
                 result.append(
                     {
-                        "session_id": sid,
-                        "message_count": len(msgs),
-                        "turn_count": meta.get("turn_count", len(msgs) // 2),
-                        "last_intent": meta.get("last_intent", "General support"),
-                        "customer": meta.get("customer"),
-                        "updated_at": meta.get("updated_at"),
+                        "session_id": r["session_id"],
+                        "message_count": r["message_count"],
+                        "turn_count": r["turn_count"],
+                        "last_intent": r["last_intent"],
+                        "customer": customer,
+                        "updated_at": r["updated_at"],
                     }
                 )
             return result
 
     def active_session_count(self) -> int:
         with self._lock:
-            return len(self._sessions)
+            row = self._conn.execute("SELECT COUNT(*) AS cnt FROM sessions").fetchone()
+            return int(row["cnt"] if row else 0)
 
-    # ---- Analytics ----
+    # ---- Analytics & Tool Logs ----
     def record_chat_metrics(
         self,
         intent: str,
@@ -279,49 +693,153 @@ class DatabaseManager:
         escalated: bool,
         usage: dict[str, int],
         had_api_error: bool = False,
+        session_id: Optional[str] = None,
     ) -> None:
+        now = _utc_now_iso()
         with self._lock:
-            self._analytics["total_chats"] += 1
-            if had_api_error:
-                self._analytics["api_errors"] += 1
-            if escalated:
-                self._analytics["escalations"] += 1
+            self._conn.execute(
+                """
+                INSERT INTO analytics_events (
+                    session_id, intent, escalated, input_tokens, output_tokens, had_api_error, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    intent,
+                    int(bool(escalated)),
+                    int(usage.get("input_tokens", 0) or 0),
+                    int(usage.get("output_tokens", 0) or 0),
+                    int(bool(had_api_error)),
+                    now,
+                ),
+            )
 
-            intents = self._analytics["intent_counts"]
-            intents[intent] = intents.get(intent, 0) + 1
-
-            tool_counts = self._analytics["tool_counts"]
             for t in tools_used:
-                self._analytics["total_tool_calls"] += 1
-                name = t.get("tool_name", "unknown")
-                tool_counts[name] = tool_counts.get(name, 0) + 1
-                if not t.get("success", False):
-                    self._analytics["tool_failures"] += 1
-
-            self._analytics["total_input_tokens"] += int(usage.get("input_tokens", 0))
-            self._analytics["total_output_tokens"] += int(usage.get("output_tokens", 0))
+                self._conn.execute(
+                    """
+                    INSERT INTO tool_executions (
+                        session_id, tool_name, arguments_json, success, result_json, duration_ms, error, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        session_id,
+                        t.get("tool_name", "unknown"),
+                        json.dumps(t.get("arguments", {})),
+                        int(bool(t.get("success", False))),
+                        json.dumps(t.get("result", {})),
+                        float(t.get("duration_ms", 0.0) or 0.0),
+                        t.get("error"),
+                        now,
+                    ),
+                )
+            self._conn.commit()
 
     def get_analytics_snapshot(self) -> dict[str, Any]:
         with self._lock:
+            agg = self._conn.execute(
+                """
+                SELECT COUNT(*) AS total_chats,
+                       COALESCE(SUM(escalated), 0) AS escalations,
+                       COALESCE(SUM(had_api_error), 0) AS api_errors,
+                       COALESCE(SUM(input_tokens), 0) AS total_input_tokens,
+                       COALESCE(SUM(output_tokens), 0) AS total_output_tokens
+                FROM analytics_events
+                """
+            ).fetchone()
+
+            intent_rows = self._conn.execute(
+                "SELECT intent, COUNT(*) AS cnt FROM analytics_events GROUP BY intent"
+            ).fetchall()
+            intent_counts = {r["intent"]: r["cnt"] for r in intent_rows}
+
+            tool_agg = self._conn.execute(
+                """
+                SELECT COUNT(*) AS total_tool_calls,
+                       COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS tool_failures
+                FROM tool_executions
+                """
+            ).fetchone()
+            tool_rows = self._conn.execute(
+                "SELECT tool_name, COUNT(*) AS cnt FROM tool_executions GROUP BY tool_name"
+            ).fetchall()
+            tool_counts = {r["tool_name"]: r["cnt"] for r in tool_rows}
+
+            cust_counts = self._conn.execute(
+                """
+                SELECT COALESCE(SUM(CASE WHEN is_sample = 0 THEN 1 ELSE 0 END), 0) AS live_cnt,
+                       COALESCE(SUM(CASE WHEN is_sample = 1 THEN 1 ELSE 0 END), 0) AS sample_cnt
+                FROM customers
+                """
+            ).fetchone()
+
             return {
-                "total_chats": self._analytics["total_chats"],
-                "active_sessions": len(self._sessions),
-                "total_tool_calls": self._analytics["total_tool_calls"],
-                "tool_failures": self._analytics["tool_failures"],
-                "escalations": self._analytics["escalations"],
-                "api_errors": self._analytics["api_errors"],
-                "intent_counts": dict(self._analytics["intent_counts"]),
-                "tool_counts": dict(self._analytics["tool_counts"]),
-                "total_input_tokens": self._analytics["total_input_tokens"],
-                "total_output_tokens": self._analytics["total_output_tokens"],
-                "catalog_size": len(self._products),
-                "orders_count": len(self._orders),
-                "tickets_count": len(self._tickets),
-                "customers_captured": len([c for c in self._customers if not c.get("is_sample")]),
-                "sample_customers_count": len([c for c in self._customers if c.get("is_sample")]),
+                "total_chats": int(agg["total_chats"] or 0),
+                "active_sessions": self.active_session_count(),
+                "total_tool_calls": int(tool_agg["total_tool_calls"] or 0),
+                "tool_failures": int(tool_agg["tool_failures"] or 0),
+                "escalations": int(agg["escalations"] or 0),
+                "api_errors": int(agg["api_errors"] or 0),
+                "intent_counts": intent_counts,
+                "tool_counts": tool_counts,
+                "total_input_tokens": int(agg["total_input_tokens"] or 0),
+                "total_output_tokens": int(agg["total_output_tokens"] or 0),
+                "catalog_size": len(self.list_products()),
+                "orders_count": len(self.list_orders()),
+                "tickets_count": len(self.list_tickets()),
+                "customers_captured": int(cust_counts["live_cnt"] or 0),
+                "sample_customers_count": int(cust_counts["sample_cnt"] or 0),
             }
 
-    # ---- Authentication (Salted PBKDF2-SHA256 + Session Tokens) ----
+    # ---- Prompt Evaluations ----
+    def save_prompt_evaluation(self, report: dict[str, Any]) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO prompt_evaluations (
+                    mode, provider, model, cases_evaluated, summary_json, report_json, executed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    report.get("mode", "live_claude"),
+                    report.get("provider", "anthropic"),
+                    report.get("model", ""),
+                    int(report.get("cases_evaluated", 0)),
+                    json.dumps(report.get("summary", {})),
+                    json.dumps(report),
+                    report.get("executed_at", _utc_now_iso()),
+                ),
+            )
+            self._conn.commit()
+
+    def get_latest_prompt_evaluation(self) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT report_json FROM prompt_evaluations ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if not row:
+                return None
+            return json.loads(row["report_json"])
+
+    def get_database_overview(self) -> dict[str, Any]:
+        with self._lock:
+            tables: dict[str, int] = {}
+            for tbl in self._ALL_TABLES:
+                row = self._conn.execute(f"SELECT COUNT(*) AS cnt FROM {tbl}").fetchone()
+                tables[tbl] = int(row["cnt"] if row else 0)
+            size_bytes = (
+                self.db_path.stat().st_size
+                if isinstance(self.db_path, Path) and self.db_path.exists()
+                else 0
+            )
+            return {
+                "engine": "SQLite 3 (WAL)",
+                "database_file": str(self.db_path.name) if isinstance(self.db_path, Path) else ":memory:",
+                "size_bytes": size_bytes,
+                "tables": tables,
+                "total_records": sum(tables.values()),
+            }
+
+    # ---- Authentication (Salted PBKDF2-SHA256 + Persistent Tokens & OTPs) ----
     @staticmethod
     def _hash_password(password: str, salt: str) -> str:
         digest = hashlib.pbkdf2_hmac(
@@ -332,40 +850,45 @@ class DatabaseManager:
         )
         return digest.hex()
 
-    def _save_users(self) -> None:
-        self.users_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.users_path.open("w", encoding="utf-8") as f:
-            json.dump(self._users, f, indent=2)
-
     def _ensure_demo_user(self) -> None:
         with self._lock:
             demo_email = settings.demo_user_email.strip().lower()
-            if any(u.get("email") == demo_email for u in self._users):
+            exists = self._conn.execute(
+                "SELECT 1 FROM users WHERE email = ?", (demo_email,)
+            ).fetchone()
+            if exists:
                 return
             salt = secrets.token_hex(16)
-            self._users.append(
-                {
-                    "user_id": "USR-DEMO-01",
-                    "full_name": "QA Demo Reviewer",
-                    "email": demo_email,
-                    "role": "reviewer",
-                    "is_demo": True,
-                    "salt": salt,
-                    "password_hash": self._hash_password(settings.demo_user_password, salt),
-                    "created_at": _utc_now_iso(),
-                }
+            self._conn.execute(
+                """
+                INSERT INTO users (
+                    user_id, full_name, email, role, is_demo, email_verified,
+                    salt, password_hash, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "USR-DEMO-01",
+                    "QA Demo Reviewer",
+                    demo_email,
+                    "reviewer",
+                    1,
+                    1,
+                    salt,
+                    self._hash_password(settings.demo_user_password, salt),
+                    _utc_now_iso(),
+                ),
             )
-            self._save_users()
+            self._conn.commit()
 
     @staticmethod
-    def _public_user(user: dict[str, Any]) -> dict[str, Any]:
+    def _public_user(user: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         return {
             "user_id": user["user_id"],
             "full_name": user["full_name"],
             "email": user["email"],
-            "role": user.get("role", "user"),
-            "is_demo": bool(user.get("is_demo", False)),
-            "email_verified": bool(user.get("email_verified", True)),
+            "role": user["role"] if "role" in user.keys() else "user",
+            "is_demo": bool(user["is_demo"]),
+            "email_verified": bool(user["email_verified"]),
         }
 
     def create_pending_verification(
@@ -379,9 +902,11 @@ class DatabaseManager:
         cleaned_email = email.strip().lower()
         now = time.time()
         with self._lock:
-            if any(u.get("email") == cleaned_email for u in self._users):
+            if self._conn.execute("SELECT 1 FROM users WHERE email = ?", (cleaned_email,)).fetchone():
                 raise ValueError("EMAIL_EXISTS")
-            existing = self._pending_verifications.get(cleaned_email)
+            existing = self._conn.execute(
+                "SELECT last_sent_at FROM pending_verifications WHERE email = ?", (cleaned_email,)
+            ).fetchone()
             if existing and (now - existing["last_sent_at"]) < cooldown_seconds:
                 wait_s = int(cooldown_seconds - (now - existing["last_sent_at"])) + 1
                 raise ValueError(f"RESEND_COOLDOWN:{wait_s}")
@@ -389,95 +914,159 @@ class DatabaseManager:
             code = f"{secrets.randbelow(900000) + 100000}"
             pwd_salt = secrets.token_hex(16)
             code_salt = secrets.token_hex(16)
-            self._pending_verifications[cleaned_email] = {
-                "full_name": full_name.strip(),
-                "email": cleaned_email,
-                "salt": pwd_salt,
-                "password_hash": self._hash_password(password, pwd_salt),
-                "code_salt": code_salt,
-                "code_hash": self._hash_password(code, code_salt),
-                "expires_at": now + ttl_seconds,
-                "last_sent_at": now,
-                "attempts": 0,
-            }
+            self._conn.execute(
+                """
+                INSERT INTO pending_verifications (
+                    email, full_name, salt, password_hash, code_salt, code_hash,
+                    expires_at, last_sent_at, attempts
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+                ON CONFLICT(email) DO UPDATE SET
+                    full_name = excluded.full_name,
+                    salt = excluded.salt,
+                    password_hash = excluded.password_hash,
+                    code_salt = excluded.code_salt,
+                    code_hash = excluded.code_hash,
+                    expires_at = excluded.expires_at,
+                    last_sent_at = excluded.last_sent_at,
+                    attempts = 0
+                """,
+                (
+                    cleaned_email,
+                    full_name.strip(),
+                    pwd_salt,
+                    self._hash_password(password, pwd_salt),
+                    code_salt,
+                    self._hash_password(code, code_salt),
+                    now + ttl_seconds,
+                    now,
+                ),
+            )
+            self._conn.commit()
             return code
 
     def clear_pending_verification(self, email: str) -> None:
         cleaned_email = email.strip().lower()
         with self._lock:
-            self._pending_verifications.pop(cleaned_email, None)
+            self._conn.execute("DELETE FROM pending_verifications WHERE email = ?", (cleaned_email,))
+            self._conn.commit()
 
     def verify_pending_code(self, email: str, code: str) -> dict[str, Any]:
         cleaned_email = email.strip().lower()
         cleaned_code = code.strip()
         now = time.time()
         with self._lock:
-            if any(u.get("email") == cleaned_email for u in self._users):
-                self._pending_verifications.pop(cleaned_email, None)
+            if self._conn.execute("SELECT 1 FROM users WHERE email = ?", (cleaned_email,)).fetchone():
+                self._conn.execute("DELETE FROM pending_verifications WHERE email = ?", (cleaned_email,))
+                self._conn.commit()
                 raise ValueError("EMAIL_EXISTS")
-            pending = self._pending_verifications.get(cleaned_email)
+            pending = self._conn.execute(
+                "SELECT * FROM pending_verifications WHERE email = ?", (cleaned_email,)
+            ).fetchone()
             if not pending:
                 raise ValueError("NO_PENDING_CODE")
             if now > pending["expires_at"]:
-                self._pending_verifications.pop(cleaned_email, None)
+                self._conn.execute("DELETE FROM pending_verifications WHERE email = ?", (cleaned_email,))
+                self._conn.commit()
                 raise ValueError("CODE_EXPIRED")
             if pending["attempts"] >= 5:
-                self._pending_verifications.pop(cleaned_email, None)
+                self._conn.execute("DELETE FROM pending_verifications WHERE email = ?", (cleaned_email,))
+                self._conn.commit()
                 raise ValueError("TOO_MANY_ATTEMPTS")
 
             actual_hash = self._hash_password(cleaned_code, pending["code_salt"])
             if not hmac.compare_digest(pending["code_hash"], actual_hash):
-                pending["attempts"] += 1
-                if pending["attempts"] >= 5:
-                    self._pending_verifications.pop(cleaned_email, None)
+                new_attempts = pending["attempts"] + 1
+                if new_attempts >= 5:
+                    self._conn.execute("DELETE FROM pending_verifications WHERE email = ?", (cleaned_email,))
+                    self._conn.commit()
                     raise ValueError("TOO_MANY_ATTEMPTS")
+                self._conn.execute(
+                    "UPDATE pending_verifications SET attempts = ? WHERE email = ?",
+                    (new_attempts, cleaned_email),
+                )
+                self._conn.commit()
                 raise ValueError("INVALID_CODE")
 
-            self._pending_verifications.pop(cleaned_email, None)
-            user = {
-                "user_id": f"USR-{len(self._users) + 1:04d}",
+            cnt_row = self._conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+            next_num = (cnt_row["cnt"] if cnt_row else 0) + 1
+            uid = f"USR-{next_num:04d}"
+            while self._conn.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone():
+                next_num += 1
+                uid = f"USR-{next_num:04d}"
+
+            user_dict = {
+                "user_id": uid,
                 "full_name": pending["full_name"],
                 "email": cleaned_email,
                 "role": "user",
                 "is_demo": False,
                 "email_verified": True,
-                "salt": pending["salt"],
-                "password_hash": pending["password_hash"],
-                "created_at": _utc_now_iso(),
             }
-            self._users.append(user)
-            self._save_users()
-            return self._public_user(user)
+            self._conn.execute(
+                """
+                INSERT INTO users (
+                    user_id, full_name, email, role, is_demo, email_verified,
+                    salt, password_hash, created_at
+                ) VALUES (?, ?, ?, 'user', 0, 1, ?, ?, ?)
+                """,
+                (
+                    uid,
+                    pending["full_name"],
+                    cleaned_email,
+                    pending["salt"],
+                    pending["password_hash"],
+                    _utc_now_iso(),
+                ),
+            )
+            self._conn.execute("DELETE FROM pending_verifications WHERE email = ?", (cleaned_email,))
+            self._conn.commit()
+            return user_dict
 
     def register_user(self, full_name: str, email: str, password: str) -> dict[str, Any]:
         cleaned_email = email.strip().lower()
         with self._lock:
-            if any(u.get("email") == cleaned_email for u in self._users):
+            if self._conn.execute("SELECT 1 FROM users WHERE email = ?", (cleaned_email,)).fetchone():
                 raise ValueError("EMAIL_EXISTS")
+            cnt_row = self._conn.execute("SELECT COUNT(*) AS cnt FROM users").fetchone()
+            next_num = (cnt_row["cnt"] if cnt_row else 0) + 1
+            uid = f"USR-{next_num:04d}"
             salt = secrets.token_hex(16)
-            user = {
-                "user_id": f"USR-{len(self._users) + 1:04d}",
+            self._conn.execute(
+                """
+                INSERT INTO users (
+                    user_id, full_name, email, role, is_demo, email_verified,
+                    salt, password_hash, created_at
+                ) VALUES (?, ?, ?, 'user', 0, 1, ?, ?, ?)
+                """,
+                (
+                    uid,
+                    full_name.strip(),
+                    cleaned_email,
+                    salt,
+                    self._hash_password(password, salt),
+                    _utc_now_iso(),
+                ),
+            )
+            self._conn.commit()
+            return {
+                "user_id": uid,
                 "full_name": full_name.strip(),
                 "email": cleaned_email,
                 "role": "user",
                 "is_demo": False,
-                "salt": salt,
-                "password_hash": self._hash_password(password, salt),
-                "created_at": _utc_now_iso(),
+                "email_verified": True,
             }
-            self._users.append(user)
-            self._save_users()
-            return self._public_user(user)
 
     def authenticate_user(self, email: str, password: str) -> Optional[dict[str, Any]]:
         cleaned_email = email.strip().lower()
         with self._lock:
-            user = next((u for u in self._users if u.get("email") == cleaned_email), None)
+            user = self._conn.execute(
+                "SELECT * FROM users WHERE email = ?", (cleaned_email,)
+            ).fetchone()
             if not user:
                 return None
-            expected_hash = user.get("password_hash", "")
-            actual_hash = self._hash_password(password, user.get("salt", ""))
-            if not hmac.compare_digest(expected_hash, actual_hash):
+            actual_hash = self._hash_password(password, user["salt"])
+            if not hmac.compare_digest(user["password_hash"], actual_hash):
                 return None
             return self._public_user(user)
 
@@ -485,24 +1074,30 @@ class DatabaseManager:
         token = secrets.token_urlsafe(32)
         expires_at = time.time() + ttl_seconds
         with self._lock:
-            self._auth_tokens[token] = {
-                "user": dict(user),
-                "expires_at": expires_at,
-            }
+            self._conn.execute(
+                "INSERT INTO auth_tokens (token, user_json, expires_at, created_at) VALUES (?, ?, ?, ?)",
+                (token, json.dumps(dict(user)), expires_at, _utc_now_iso()),
+            )
+            self._conn.commit()
         return token, ttl_seconds
 
     def verify_auth_token(self, token: str) -> Optional[dict[str, Any]]:
         if not token:
             return None
         with self._lock:
-            entry = self._auth_tokens.get(token)
-            if not entry:
+            row = self._conn.execute(
+                "SELECT user_json, expires_at FROM auth_tokens WHERE token = ?", (token,)
+            ).fetchone()
+            if not row:
                 return None
-            if time.time() > entry["expires_at"]:
-                self._auth_tokens.pop(token, None)
+            if time.time() > row["expires_at"]:
+                self._conn.execute("DELETE FROM auth_tokens WHERE token = ?", (token,))
+                self._conn.commit()
                 return None
-            return dict(entry["user"])
+            return json.loads(row["user_json"])
 
     def revoke_auth_token(self, token: str) -> bool:
         with self._lock:
-            return self._auth_tokens.pop(token, None) is not None
+            cur = self._conn.execute("DELETE FROM auth_tokens WHERE token = ?", (token,))
+            self._conn.commit()
+            return cur.rowcount > 0

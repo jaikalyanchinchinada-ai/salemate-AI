@@ -1391,6 +1391,25 @@ tbody tr:last-child td {
   font-size: 0.78rem;
 }
 
+.db-tables-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.db-table-tile {
+  background: var(--surface-solid);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: var(--neu-inset);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+}
+
 .muted {
   color: var(--text-muted);
   font-size: 0.86rem;

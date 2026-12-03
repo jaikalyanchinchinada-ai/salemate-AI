@@ -508,6 +508,7 @@ class SalesMateAgent:
                     escalated=escalated,
                     usage=usage_dict,
                     had_api_error=False,
+                    session_id=sid,
                 )
 
             return ChatResponse(

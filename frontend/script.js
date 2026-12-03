@@ -752,7 +752,10 @@ function renderBarChart(containerId, countsObj, emptyText) {
 
 async function loadAnalytics() {
   try {
-    const data = await apiFetch("/api/analytics");
+    const [data, dbInfo] = await Promise.all([
+      apiFetch("/api/analytics"),
+      apiFetch("/api/database"),
+    ]);
     document.getElementById("ana-chats").textContent = data.total_chats;
     document.getElementById("ana-tools").textContent = data.total_tool_calls;
     document.getElementById("ana-escalations").textContent = data.escalations;
@@ -770,6 +773,20 @@ async function loadAnalytics() {
 
     renderBarChart("intent-chart", data.intent_counts, "No chat intents recorded yet.");
     renderBarChart("tool-chart", data.tool_counts, "No tool calls recorded yet.");
+
+    document.getElementById("db-file-name").textContent = dbInfo.database_file || "salesmate.db";
+    const kb = Math.max(1, Math.round((dbInfo.size_bytes || 0) / 1024));
+    document.getElementById("db-engine-badge").textContent = `${dbInfo.engine} · ${kb} KB`;
+    const dbGrid = document.getElementById("db-tables-grid");
+    dbGrid.innerHTML = Object.entries(dbInfo.tables || {})
+      .map(
+        ([tbl, cnt]) => `
+      <div class="db-table-tile">
+        <span>${escapeHtml(tbl.replaceAll("_", " "))}</span>
+        <strong class="mono">${cnt}</strong>
+      </div>`
+      )
+      .join("");
   } catch (err) {
     showBanner(`Failed to load analytics: ${err.message}`, "error");
   }

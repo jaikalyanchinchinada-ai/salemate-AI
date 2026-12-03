@@ -398,6 +398,11 @@ def test_fastapi_endpoints_and_auth_integration(
     assert client.get("/api/tickets", headers=headers).status_code == 200
     assert client.get("/api/customers", headers=headers).status_code == 200
     assert client.get("/api/analytics", headers=headers).status_code == 200
+    db_ov = client.get("/api/database", headers=headers)
+    assert db_ov.status_code == 200
+    assert db_ov.json()["engine"] == "SQLite 3 (WAL)"
+    assert "tool_executions" in db_ov.json()["tables"]
+    assert client.get("/api/sessions/nonexistent", headers=headers).status_code == 200
     assert client.get("/api/prompts", headers=headers).status_code == 200
 
     det_compare = client.post(

@@ -1,12 +1,12 @@
 # PROJECT_STATUS.md — SalesMate AI
 
-Last Updated: 2026-12-02
+Last Updated: 2026-12-03
 
 ## Completed Features
 - **P0 Core Backend**:
-  - `backend/config.py`: Centralized configuration, `.env` loading, `Settings` dataclass (`LLM_PROVIDER=auto`, Anthropic Claude primary + optional free Google Gemini API fallback, `AUTH_REQUIRED` + demo reviewer config), root-logger secret-redacting filter (`***REDACTED_API_KEY***`).
-  - `backend/schemas.py`: Pydantic v2 request/response schemas including auth (`AuthRegisterRequest`, `AuthLoginRequest`, `AuthResponse`, `AuthUserInfo`), chat, tickets, and Prompt Lab.
-  - `backend/database.py`: Thread-safe `DatabaseManager` managing `products.json`, `orders.json`, persistent `tickets.json`, PBKDF2-SHA256 salted user auth (`users.json`, git-ignored) + 8-hour bearer tokens, bounded session memory, captured customer leads (flagged `is_sample: true`), and live analytics counters.
+  - `backend/config.py`: Centralized configuration, `.env` loading, `Settings` dataclass (`LLM_PROVIDER=auto`, Anthropic Claude primary + optional free Google Gemini API fallback, `AUTH_REQUIRED`, Gmail SMTP settings), root-logger secret-redacting filter (`***REDACTED_API_KEY***`).
+  - `backend/schemas.py`: Pydantic v2 request/response schemas including auth & OTP verification (`AuthSendCodeRequest`, `AuthVerifyCodeRequest`, `AuthLoginRequest`, `AuthResponse`, `AuthUserInfo`), chat, tickets, and Prompt Lab.
+  - `backend/database.py`: Thread-safe unified **SQLite 3 (WAL)** `DatabaseManager` (`data/salesmate.db`, git-ignored) storing 12 persistent tables (`products`, `orders`, `tickets`, `customers`, `users`, `auth_tokens`, `pending_verifications`, `sessions`, `session_messages`, `tool_executions`, `analytics_events`, `prompt_evaluations`), auto-seeded from `data/*.json` and mirroring new tickets to `tickets.json`.
   - `backend/prompts.py`: `BASIC_SYSTEM_PROMPT` and structured XML `IMPROVED_SYSTEM_PROMPT` (`PROMPT_LIBRARY`).
   - `backend/tools.py`: Anthropic tool schemas (`TOOLS_SCHEMA`) and validated Python implementations for `get_product_details`, `check_order_status`, `create_support_ticket`, and `collect_customer_details`.
   - `backend/agent.py`: `SalesMateAgent` with multi-round Claude & Gemini tool calling (`max_tool_rounds=5`), deterministic 7-intent classification (`detect_intent`), missing API key handling, and safe API error handling.

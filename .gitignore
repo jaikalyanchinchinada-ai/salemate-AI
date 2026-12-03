@@ -8,3 +8,4 @@ __pycache__/
 *.log
 evaluations/last_run.json
 data/users.json
+data/salesmate.db*

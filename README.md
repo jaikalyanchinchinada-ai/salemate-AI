@@ -33,7 +33,7 @@ SalesMate AI pairs a structured XML system prompt with real Python backend tools
 ## Tech Stack
 - **Backend**: Python 3.11+, FastAPI, Uvicorn, Pydantic v2, Anthropic Python SDK, `python-dotenv`
 - **Frontend**: Semantic HTML5, CSS3, Vanilla JavaScript (served statically by FastAPI)
-- **Data**: Safe JSON mock datasets (`data/products.json`, `data/orders.json`, `data/tickets.json`)
+- **Data**: Unified SQLite 3 database (`data/salesmate.db`, WAL mode) persisting 12 tables (products, orders, tickets, customers, users, auth tokens, OTP verifications, sessions, messages, tool logs, analytics, prompt evaluations), seeded from safe JSON mock datasets (`data/products.json`, `data/orders.json`, `data/tickets.json`)
 - **Testing & Evaluation**: `pytest`, `httpx`, custom evaluation runner (`evaluations/evaluate.py`)
 
 ---
