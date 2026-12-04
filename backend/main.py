@@ -9,6 +9,8 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
+
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -144,19 +146,14 @@ def verify_email_domain(email: str) -> bool:
         return False
 
 
-def send_verification_email(to_email: str, full_name: str, code: str) -> None:
-    """Send a 6-digit verification code via configured SMTP (e.g. Gmail SMTP)."""
-    msg = EmailMessage()
-    msg["Subject"] = f"SalesMate AI — Your Verification Code: {code}"
-    msg["From"] = settings.smtp_from or settings.smtp_user
-    msg["To"] = to_email
-    msg.set_content(
+def _build_verification_email_content(full_name: str, code: str) -> tuple[str, str, str]:
+    subject = f"SalesMate AI — Your Verification Code: {code}"
+    text_body = (
         f"Hello {full_name},\n\n"
         f"Your SalesMate AI email verification code is: {code}\n\n"
         f"This code expires in 10 minutes. If you did not request this, you can safely ignore this email.\n"
     )
-    msg.add_alternative(
-        f"""
+    html_body = f"""
         <div style="font-family:Inter,Arial,sans-serif;max-width:480px;margin:24px auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
           <h2 style="margin:0 0 8px;color:#0f172a;">Verify your email for SalesMate AI</h2>
           <p style="color:#475569;font-size:14px;">Hi {full_name}, enter the 6-digit verification code below to activate your account:</p>
@@ -165,11 +162,98 @@ def send_verification_email(to_email: str, full_name: str, code: str) -> None:
           </div>
           <p style="color:#64748b;font-size:12px;">This code expires in 10 minutes.</p>
         </div>
-        """,
-        subtype="html",
-    )
+        """
+    return subject, text_body, html_body
 
-    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as server:
+
+def send_verification_email(to_email: str, full_name: str, code: str) -> None:
+    """Send a 6-digit verification code via HTTPS email API/webhook or SMTP."""
+    subject, text_body, html_body = _build_verification_email_content(full_name, code)
+    mode = settings.email_delivery_mode
+
+    if mode == "webhook":
+        resp = httpx.post(
+            settings.email_webhook_url,
+            json={
+                "to": to_email,
+                "full_name": full_name,
+                "code": code,
+                "subject": subject,
+                "text": text_body,
+                "html": html_body,
+                "secret": settings.email_webhook_secret,
+            },
+            follow_redirects=True,
+            timeout=15.0,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Webhook HTTP {resp.status_code}")
+        try:
+            body = resp.json()
+            if isinstance(body, dict) and body.get("ok") is False:
+                raise RuntimeError(str(body.get("error") or "Webhook delivery failed"))
+        except ValueError:
+            pass
+        return
+
+    if mode == "brevo":
+        sender_email = settings.email_from or settings.smtp_from or settings.smtp_user
+        if not sender_email:
+            raise RuntimeError("Missing sender email: set EMAIL_FROM or SMTP_USER for Brevo.")
+        resp = httpx.post(
+            "https://api.brevo.com/v3/smtp/email",
+            headers={
+                "api-key": settings.brevo_api_key,
+                "Content-Type": "application/json",
+            },
+            json={
+                "sender": {"name": "SalesMate AI", "email": sender_email},
+                "to": [{"email": to_email, "name": full_name}],
+                "subject": subject,
+                "textContent": text_body,
+                "htmlContent": html_body,
+            },
+            timeout=15.0,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Brevo API HTTP {resp.status_code}")
+        return
+
+    if mode == "resend":
+        from_addr = settings.email_from or "SalesMate AI <onboarding@resend.dev>"
+        resp = httpx.post(
+            "https://api.resend.com/emails",
+            headers={
+                "Authorization": f"Bearer {settings.resend_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "from": from_addr,
+                "to": [to_email],
+                "subject": subject,
+                "text": text_body,
+                "html": html_body,
+            },
+            timeout=15.0,
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Resend API HTTP {resp.status_code}")
+        return
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = settings.email_from or settings.smtp_from or settings.smtp_user
+    msg["To"] = to_email
+    msg.set_content(text_body)
+    msg.add_alternative(html_body, subtype="html")
+
+    if settings.smtp_port == 465:
+        with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=12) as server:
+            server.login(settings.smtp_user, settings.smtp_password)
+            server.send_message(msg)
+        return
+
+    with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=12) as server:
         server.ehlo()
         server.starttls()
         server.ehlo()
@@ -186,6 +270,7 @@ async def health_check() -> HealthResponse:
         model=settings.active_model,
         auth_required=settings.auth_required,
         smtp_configured=settings.has_smtp_configured,
+        email_delivery_mode=settings.email_delivery_mode,
         active_sessions=db.active_session_count(),
         products_count=len(db.list_products()),
         orders_count=len(db.list_orders()),
@@ -199,9 +284,8 @@ async def send_email_verification_code(payload: AuthSendCodeRequest) -> AuthSend
         raise HTTPException(
             status_code=503,
             detail=(
-                "Gmail SMTP verification is not configured in .env yet. "
-                "Add SMTP_USER and a 16-character Gmail App Password in SMTP_PASSWORD, then restart Uvicorn "
-                "(or use Quick Sign In for QA review)."
+                "Email verification is not configured yet. Add EMAIL_WEBHOOK_URL, BREVO_API_KEY, or RESEND_API_KEY "
+                "for HTTPS cloud delivery (or SMTP_USER + Gmail App Password locally)."
             ),
         )
 
@@ -237,9 +321,17 @@ async def send_email_verification_code(payload: AuthSendCodeRequest) -> AuthSend
     except smtplib.SMTPAuthenticationError:
         db.clear_pending_verification(payload.email)
         logger.error("SMTP authentication failed when sending verification email.")
+        db.log_activity(
+            user_email=payload.email,
+            user_name=payload.full_name,
+            user_role="pending",
+            action="OTP_FAILED",
+            details="SMTP authentication rejected",
+            status="error",
+        )
         raise HTTPException(
             status_code=502,
-            detail="Gmail SMTP login failed. Check SMTP_USER and your 16-char Gmail App Password in .env.",
+            detail="Gmail SMTP login failed. Check SMTP_USER and your 16-char Gmail App Password.",
         )
     except smtplib.SMTPRecipientsRefused:
         db.clear_pending_verification(payload.email)
@@ -247,12 +339,43 @@ async def send_email_verification_code(payload: AuthSendCodeRequest) -> AuthSend
             status_code=400,
             detail="Recipient email address was rejected by the mail server. Please verify your Gmail address.",
         )
-    except Exception as exc:
+    except (TimeoutError, OSError, smtplib.SMTPConnectError) as exc:
         db.clear_pending_verification(payload.email)
-        logger.error("Failed to deliver verification email: %s", type(exc).__name__)
+        logger.error("Email transport connection error (%s): %s", settings.email_delivery_mode, type(exc).__name__)
+        db.log_activity(
+            user_email=payload.email,
+            user_name=payload.full_name,
+            user_role="pending",
+            action="OTP_FAILED",
+            details=f"Connection error via {settings.email_delivery_mode}: {type(exc).__name__}",
+            status="error",
+        )
+        if settings.email_delivery_mode == "smtp":
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    "Outbound SMTP (ports 25/465/587) timed out or is blocked on this host (Render Free blocks SMTP). "
+                    "Set EMAIL_WEBHOOK_URL (free Google Apps Script Gmail webhook) or BREVO_API_KEY in Render Environment."
+                ),
+            )
         raise HTTPException(
             status_code=502,
-            detail="Could not deliver verification email. Check your internet connection and SMTP settings.",
+            detail="Could not reach verification email service. Check your webhook/API settings.",
+        )
+    except Exception as exc:
+        db.clear_pending_verification(payload.email)
+        logger.error("Failed to deliver verification email (%s): %s", settings.email_delivery_mode, type(exc).__name__)
+        db.log_activity(
+            user_email=payload.email,
+            user_name=payload.full_name,
+            user_role="pending",
+            action="OTP_FAILED",
+            details=f"Delivery error ({settings.email_delivery_mode}): {exc}"[:180],
+            status="error",
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="Could not deliver verification email. Check your HTTPS email API/webhook or SMTP settings.",
         )
 
     db.log_activity(

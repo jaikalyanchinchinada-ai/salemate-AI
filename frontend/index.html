@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/style.css?v=9" />
+  <link rel="stylesheet" href="/static/style.css?v=10" />
 </head>
 <body>
   <!-- Ambient Floating Orbs -->
@@ -64,7 +64,7 @@
           </div>
         </label>
         <div id="smtp-setup-note" class="smtp-note hidden">
-          Real Gmail verification requires <code>SMTP_USER</code> and a Google App Password in <code>.env</code>. You can still use <strong>Quick Sign In</strong> below.
+          Email verification requires <code>EMAIL_WEBHOOK_URL</code> / <code>BREVO_API_KEY</code> (on Render cloud) or Gmail SMTP locally. You can still use <strong>Demo Sign In</strong> below.
         </div>
         <button type="submit" class="btn btn-primary btn-block" id="auth-submit-btn">Sign In</button>
         <div id="auth-feedback" class="form-feedback" aria-live="polite"></div>
@@ -121,6 +121,7 @@
           <h1>SalesMate AI</h1>
           <span class="brand-sub">Support &amp; Sales Suite</span>
         </div>
+        <button type="button" class="mobile-close-btn" id="mobile-sidebar-close" aria-label="Close Menu">&times;</button>
       </div>
 
       <div class="nav-group-label">Workspace</div>
@@ -397,7 +398,7 @@
       </section>
 
       <!-- Page 3: Customer Insights -->
-      <section class="page" id="page-insights">
+      <section class="page" id="page-insights" data-owner-only="true">
         <div class="two-col">
           <div class="card">
             <div class="card-header">
@@ -512,7 +513,7 @@
       </section>
 
       <!-- Page 5: Prompt Testing Lab -->
-      <section class="page" id="page-prompt-lab">
+      <section class="page" id="page-prompt-lab" data-owner-only="true">
         <div class="card">
           <div class="card-header">
             <div>
@@ -579,7 +580,7 @@
       </section>
 
       <!-- Page 6: Analytics -->
-      <section class="page" id="page-analytics">
+      <section class="page" id="page-analytics" data-owner-only="true">
         <div class="kpi-grid">
           <div class="kpi-card">
             <div class="kpi-top">
@@ -760,6 +761,6 @@
     </main>
   </div>
 
-  <script src="/static/script.js?v=9"></script>
+  <script src="/static/script.js?v=10"></script>
 </body>
 </html>

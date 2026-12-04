@@ -153,7 +153,21 @@ This repository includes a production-ready [`render.yaml`](render.yaml), [`Dock
 1. In the [Render Dashboard](https://dashboard.render.com/), click **New + -> Blueprint** and connect `jaikalyanchinchinada-ai/salemate-AI` (`main` branch).
 2. Render automatically detects `render.yaml` (`pip install -r requirements.txt`, `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`, health check `/health`).
 3. Fill in the secret prompt variables when asked (`GEMINI_API_KEY`, `SMTP_USER`, `SMTP_PASSWORD`, `OWNER_PASSWORD`) and deploy.
-4. *(Optional for Starter+ plans)*: Attach a Persistent Disk at `/var/data` and set `DB_PATH=/var/data/salesmate.db` so SQLite survives redeploys without hiding checked-in `data/products.json` / `data/orders.json` seeds.
+4. *(Free Render Tier OTP Setup — Important)*: Render's free plan blocks outbound SMTP ports (`25`, `465`, `587`), so `smtp.gmail.com:587` will time out on Render Free. To send real 6-digit OTP verification emails over HTTPS (`443`), configure **one** of these free options in Render **Environment**:
+   - **Option 1 — Free Gmail Apps Script Webhook (`EMAIL_WEBHOOK_URL`)**: Create a project at [script.google.com](https://script.google.com/), paste the snippet below, deploy as **Web app** (`Execute as: Me`, `Who has access: Anyone`), and paste the `/exec` URL into `EMAIL_WEBHOOK_URL` (plus matching `EMAIL_WEBHOOK_SECRET`):
+     ```javascript
+     function doPost(e) {
+       var data = JSON.parse(e.postData.contents);
+       var expectedSecret = "REPLACE_WITH_YOUR_SECRET"; // match EMAIL_WEBHOOK_SECRET
+       if (expectedSecret && data.secret !== expectedSecret) {
+         return ContentService.createTextOutput(JSON.stringify({ ok: false, error: "Unauthorized" })).setMimeType(ContentService.MimeType.JSON);
+       }
+       GmailApp.sendEmail(data.to, data.subject, data.text, { htmlBody: data.html });
+       return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+     }
+     ```
+   - **Option 2 — Brevo Free HTTPS API (`BREVO_API_KEY`)**: Verify your single Gmail sender at Brevo (`300` emails/day free) and set `BREVO_API_KEY` and `EMAIL_FROM` in Render **Environment**.
+5. *(Optional for Starter+ plans)*: Attach a Persistent Disk at `/var/data` and set `DB_PATH=/var/data/salesmate.db` so SQLite survives redeploys without hiding checked-in `data/products.json` / `data/orders.json` seeds.
 
 ---
 

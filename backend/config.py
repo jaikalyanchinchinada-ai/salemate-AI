@@ -13,7 +13,9 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
-_KEY_PATTERN = re.compile(r"(?:sk-ant-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+)")
+_KEY_PATTERN = re.compile(
+    r"(?:sk-ant-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|AQ\.[A-Za-z0-9_.-]+|xkeysib-[A-Za-z0-9-]+|re_[A-Za-z0-9_]+)"
+)
 
 
 class SecretRedactingFilter(logging.Filter):
@@ -84,16 +86,34 @@ class Settings:
     smtp_user: str = ""
     smtp_password: str = ""
     smtp_from: str = ""
+    email_from: str = ""
+    email_webhook_url: str = ""
+    email_webhook_secret: str = ""
+    brevo_api_key: str = ""
+    resend_api_key: str = ""
     db_path: Path | None = None
 
     @property
-    def has_smtp_configured(self) -> bool:
-        return (
+    def email_delivery_mode(self) -> str:
+        webhook = self.email_webhook_url.strip()
+        if webhook.startswith("https://") or webhook.startswith("http://"):
+            return "webhook"
+        if self.brevo_api_key.strip() and not self.brevo_api_key.startswith("your_"):
+            return "brevo"
+        if self.resend_api_key.strip() and not self.resend_api_key.startswith("your_"):
+            return "resend"
+        if (
             bool(self.smtp_user)
             and bool(self.smtp_password)
             and self.smtp_user != "your_gmail_address@gmail.com"
             and self.smtp_password != "your_16_char_gmail_app_password"
-        )
+        ):
+            return "smtp"
+        return "none"
+
+    @property
+    def has_smtp_configured(self) -> bool:
+        return self.email_delivery_mode != "none"
 
     @property
     def has_anthropic_key(self) -> bool:
@@ -166,6 +186,15 @@ def get_settings() -> Settings:
         smtp_user=os.getenv("SMTP_USER", "").strip(),
         smtp_password=os.getenv("SMTP_PASSWORD", "").strip(),
         smtp_from=os.getenv("SMTP_FROM", "").strip() or os.getenv("SMTP_USER", "").strip(),
+        email_from=(
+            os.getenv("EMAIL_FROM", "").strip()
+            or os.getenv("SMTP_FROM", "").strip()
+            or os.getenv("SMTP_USER", "").strip()
+        ),
+        email_webhook_url=os.getenv("EMAIL_WEBHOOK_URL", "").strip(),
+        email_webhook_secret=os.getenv("EMAIL_WEBHOOK_SECRET", "").strip(),
+        brevo_api_key=os.getenv("BREVO_API_KEY", "").strip(),
+        resend_api_key=os.getenv("RESEND_API_KEY", "").strip(),
         base_dir=BASE_DIR,
         data_dir=BASE_DIR / "data",
         evaluations_dir=BASE_DIR / "evaluations",

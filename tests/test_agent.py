@@ -595,3 +595,98 @@ def test_live_llm_api_smoke(isolated_db: DatabaseManager) -> None:
     assert res.error is None
     assert any(t.tool_name == "check_order_status" for t in res.tools_used)
     assert "Shipped" in res.reply
+
+
+def test_https_email_delivery_and_smtp_timeout_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import backend.main as main_mod
+
+    for fname in ("products.json", "orders.json", "tickets.json"):
+        shutil.copy(settings.data_dir / fname, tmp_path / fname)
+    test_db = DatabaseManager(data_dir=tmp_path)
+    monkeypatch.setattr(main_mod, "db", test_db)
+    monkeypatch.setattr(main_mod, "verify_email_domain", lambda _email: True)
+
+    posted: list[dict[str, Any]] = []
+
+    def fake_post(url: str, **kwargs: Any) -> FakeHTTPResponse:
+        posted.append({"url": url, **kwargs})
+        return FakeHTTPResponse(200, {"ok": True})
+
+    monkeypatch.setattr(main_mod.httpx, "post", fake_post)
+
+    # 1. Google Apps Script / HTTPS Webhook mode
+    webhook_settings = Settings(
+        anthropic_api_key="",
+        claude_model=settings.claude_model,
+        max_tokens=settings.max_tokens,
+        max_history_messages=settings.max_history_messages,
+        request_max_chars=settings.request_max_chars,
+        max_tool_rounds=settings.max_tool_rounds,
+        log_level="INFO",
+        base_dir=settings.base_dir,
+        data_dir=tmp_path,
+        evaluations_dir=settings.evaluations_dir,
+        email_webhook_url="https://script.google.com/macros/s/test/exec",
+        email_webhook_secret="hook-secret",
+    )
+    assert webhook_settings.email_delivery_mode == "webhook"
+    assert webhook_settings.has_smtp_configured is True
+    monkeypatch.setattr(main_mod, "settings", webhook_settings)
+    main_mod.send_verification_email("user@gmail.com", "Test User", "123456")
+    assert posted[-1]["url"] == "https://script.google.com/macros/s/test/exec"
+    assert posted[-1]["json"]["code"] == "123456"
+    assert posted[-1]["json"]["secret"] == "hook-secret"
+
+    # 2. Brevo HTTPS API mode
+    brevo_settings = Settings(
+        anthropic_api_key="",
+        claude_model=settings.claude_model,
+        max_tokens=settings.max_tokens,
+        max_history_messages=settings.max_history_messages,
+        request_max_chars=settings.request_max_chars,
+        max_tool_rounds=settings.max_tool_rounds,
+        log_level="INFO",
+        base_dir=settings.base_dir,
+        data_dir=tmp_path,
+        evaluations_dir=settings.evaluations_dir,
+        brevo_api_key="xkeysib-fake-test",
+        email_from="owner@gmail.com",
+    )
+    assert brevo_settings.email_delivery_mode == "brevo"
+    monkeypatch.setattr(main_mod, "settings", brevo_settings)
+    main_mod.send_verification_email("user@gmail.com", "Test User", "654321")
+    assert posted[-1]["url"] == "https://api.brevo.com/v3/smtp/email"
+    assert posted[-1]["headers"]["api-key"] == "xkeysib-fake-test"
+
+    # 3. SMTP TimeoutError on Render Free returns actionable 502 + logs OTP_FAILED
+    smtp_timeout_settings = Settings(
+        anthropic_api_key="",
+        claude_model=settings.claude_model,
+        max_tokens=settings.max_tokens,
+        max_history_messages=settings.max_history_messages,
+        request_max_chars=settings.request_max_chars,
+        max_tool_rounds=settings.max_tool_rounds,
+        log_level="INFO",
+        base_dir=settings.base_dir,
+        data_dir=tmp_path,
+        evaluations_dir=settings.evaluations_dir,
+        smtp_user="sender@gmail.com",
+        smtp_password="abcd efgh ijkl mnop",
+    )
+    monkeypatch.setattr(main_mod, "settings", smtp_timeout_settings)
+
+    def raise_timeout(*_args: Any, **_kwargs: Any) -> None:
+        raise TimeoutError("SMTP port 587 blocked")
+
+    monkeypatch.setattr(main_mod, "send_verification_email", raise_timeout)
+    client = TestClient(app)
+    resp = client.post(
+        "/api/auth/send-code",
+        json={"full_name": "Blocked SMTP", "email": "blocked.user@gmail.com", "password": "Password#123"},
+    )
+    assert resp.status_code == 502
+    assert "Render Free blocks SMTP" in resp.json()["detail"]
+    report = test_db.get_owner_activity_report(limit=10)
+    assert any(a["action"] == "OTP_FAILED" for a in report["activities"])

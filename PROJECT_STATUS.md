@@ -26,7 +26,7 @@ Last Updated: 2026-12-03
 
 ## Commands Executed & Verification
 - `.venv/bin/pip install -r requirements.txt` -> Exited 0 (FastAPI, Uvicorn, Anthropic SDK, Pydantic, python-dotenv, pytest, httpx installed).
-- `.venv/bin/pytest -v -k "not test_live_llm_api_smoke"` -> **17 passed**.
+- `.venv/bin/pytest -v -k "not test_live_llm_api_smoke"` -> **18 passed**.
 - `.venv/bin/pytest -v -k test_live_llm_api_smoke` -> **1 passed** (live `gemini-3.5-flash-lite` tool call on `ORD-1002`).
 - `.venv/bin/python evaluations/evaluate.py --live` -> Loaded 20 scenarios; Basic `1/8` vs Improved `8/8` structural audit; 5-case live comparison on `gemini-3.5-flash-lite` (`Basic 92.4%` vs `Improved 93.4%`, saved to `evaluations/last_run.json`).
 

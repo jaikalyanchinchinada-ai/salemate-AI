@@ -28,6 +28,8 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       # Optional: add ANTHROPIC_API_KEY in Render Environment if using Claude instead of Gemini
+      # Optional HTTPS Email Delivery (recommended on Render Free tier since SMTP ports 25/465/587 are blocked):
+      # Add EMAIL_WEBHOOK_URL (+ optional EMAIL_WEBHOOK_SECRET) or BREVO_API_KEY (+ EMAIL_FROM) in Render Environment.
       - key: SMTP_USER
         sync: false
       - key: SMTP_PASSWORD

@@ -196,6 +196,7 @@ function toggleMobileSidebar(open) {
   const shouldOpen = open !== undefined ? open : !sidebar.classList.contains("open");
   sidebar.classList.toggle("open", shouldOpen);
   backdrop.classList.toggle("hidden", !shouldOpen);
+  document.body.style.overflow = shouldOpen ? "hidden" : "";
 }
 
 function switchPage(pageId) {
@@ -1086,10 +1087,20 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   document.getElementById("mobile-menu-btn").addEventListener("click", () => toggleMobileSidebar());
+  document.getElementById("mobile-sidebar-close")?.addEventListener("click", () => toggleMobileSidebar(false));
   document.getElementById("sidebar-backdrop").addEventListener("click", () => toggleMobileSidebar(false));
 
-  // Keyboard shortcuts 1-6 when not typing in inputs
+  const desktopMq = window.matchMedia("(min-width: 1025px)");
+  desktopMq.addEventListener?.("change", (e) => {
+    if (e.matches) toggleMobileSidebar(false);
+  });
+
+  // Escape closes mobile drawer; keyboard shortcuts 1-7 when not typing in inputs
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      toggleMobileSidebar(false);
+      return;
+    }
     if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
     if (!document.getElementById("auth-overlay").classList.contains("hidden")) return;
     const idx = Number(e.key) - 1;

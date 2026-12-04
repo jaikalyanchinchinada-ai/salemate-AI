@@ -71,6 +71,7 @@ class HealthResponse(BaseModel):
     model: str
     auth_required: bool = True
     smtp_configured: bool = False
+    email_delivery_mode: str = "none"
     active_sessions: int
     products_count: int
     orders_count: int
