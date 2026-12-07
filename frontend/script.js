@@ -55,6 +55,37 @@ function escapeHtml(str) {
     .replaceAll("'", "&#39;");
 }
 
+function copyTextToClipboard(text, successMsg) {
+  const value = String(text ?? "");
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    navigator.clipboard
+      .writeText(value)
+      .then(() => showToast(successMsg, "ok"))
+      .catch(() => {
+        fallbackCopyText(value, successMsg);
+      });
+    return;
+  }
+  fallbackCopyText(value, successMsg);
+}
+
+function fallbackCopyText(value, successMsg) {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = value;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    showToast(ok ? successMsg : "Copy not supported in this browser", ok ? "ok" : "err");
+  } catch {
+    showToast("Copy not supported in this browser", "err");
+  }
+}
+
 function showToast(message, type = "info") {
   const container = document.getElementById("toast-container");
   if (!container) return;
@@ -235,6 +266,7 @@ function switchPage(pageId) {
 
   if (pageId === "insights") loadInsights();
   if (pageId === "tickets") loadTickets();
+  if (pageId === "prompt-lab") loadPromptLab();
   if (pageId === "analytics") loadAnalytics();
   if (pageId === "owner") loadOwnerActivity();
   if (pageId === "chat") {
@@ -377,8 +409,7 @@ function appendChatMessage(role, text, isLoading = false) {
     copyBtn.className = "msg-copy-btn";
     copyBtn.textContent = "Copy response";
     copyBtn.addEventListener("click", () => {
-      navigator.clipboard?.writeText(text);
-      showToast("Response copied to clipboard", "ok");
+      copyTextToClipboard(text, "Response copied to clipboard");
     });
     actions.appendChild(copyBtn);
     wrapper.appendChild(actions);
@@ -560,7 +591,7 @@ async function loadInsights() {
           <td><code>${escapeHtml(s.session_id)}</code></td>
           <td class="mono">${s.turn_count}</td>
           <td><span class="badge badge-live">${escapeHtml(s.last_intent)}</span></td>
-          <td><button class="btn btn-secondary btn-sm clear-session-btn" data-session-id="${escapeHtml(s.session_id)}">Clear</button></td>
+          <td><button type="button" class="btn btn-secondary btn-sm clear-session-btn" data-session-id="${escapeHtml(s.session_id)}">Clear</button></td>
         </tr>`
         )
         .join("");
@@ -574,10 +605,14 @@ async function loadInsights() {
 }
 
 async function clearSessionById(sid) {
-  await apiFetch(`/api/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
-  showToast(`Cleared session ${sid}`, "ok");
-  loadInsights();
-  loadHealthAndOverview();
+  try {
+    await apiFetch(`/api/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
+    showToast(`Cleared session ${sid}`, "ok");
+    loadInsights();
+    loadHealthAndOverview();
+  } catch (err) {
+    showToast(`Failed to clear session: ${err.message}`, "err");
+  }
 }
 
 function renderTicketsTable() {
@@ -1116,6 +1151,7 @@ document.addEventListener("DOMContentLoaded", () => {
     loadTickets();
     if (currentUser && currentUser.role === "owner") {
       loadInsights();
+      loadPromptLab();
       loadAnalytics();
       loadOwnerActivity();
     }
@@ -1188,8 +1224,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll(".copy-prompt-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const text = document.getElementById(btn.dataset.target)?.textContent || "";
-      navigator.clipboard?.writeText(text);
-      showToast("Prompt copied to clipboard", "ok");
+      copyTextToClipboard(text, "Prompt copied to clipboard");
     });
   });
 

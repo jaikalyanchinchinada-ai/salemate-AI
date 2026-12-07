@@ -144,8 +144,6 @@ code {
 
 /* App Shell */
 .app-shell {
-  position: relative;
-  z-index: 1;
   display: flex;
   min-height: 100vh;
 }
@@ -170,6 +168,10 @@ code {
   flex-shrink: 0;
   position: sticky;
   top: 16px;
+  z-index: 50;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), left 0.28s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -356,7 +358,8 @@ code {
 .user-name-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
 }
 
 .user-name {
@@ -439,6 +442,8 @@ code {
 
 /* Main Content */
 .main-content {
+  position: relative;
+  z-index: 1;
   flex: 1;
   min-width: 0;
   padding: 16px 26px 40px 22px;
@@ -752,7 +757,7 @@ code {
 
 .two-col {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(430px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 500px), 1fr));
   gap: 22px;
   margin-bottom: 22px;
 }
@@ -908,6 +913,8 @@ tbody tr:last-child td {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
   padding: 16px 20px;
   border-bottom: 1px solid var(--border-subtle);
   background: rgba(255, 255, 255, 0.65);
@@ -917,6 +924,7 @@ tbody tr:last-child td {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 
 .agent-avatar {
@@ -929,6 +937,7 @@ tbody tr:last-child td {
   font-size: 0.8rem;
   display: grid;
   place-items: center;
+  flex-shrink: 0;
   box-shadow: 0 6px 14px rgba(79, 70, 229, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
@@ -937,6 +946,7 @@ tbody tr:last-child td {
 }
 
 .session-badge {
+  display: inline-block;
   font-family: var(--font-mono);
   font-size: 0.72rem;
   color: var(--text-muted);
@@ -944,6 +954,7 @@ tbody tr:last-child td {
   box-shadow: var(--neu-inset);
   padding: 2px 8px;
   border-radius: 6px;
+  white-space: nowrap;
 }
 
 .quick-prompts {
@@ -1472,6 +1483,7 @@ tbody tr:last-child td {
   flex-direction: column;
   gap: 10px;
   max-width: 340px;
+  pointer-events: none;
 }
 
 .toast {
@@ -1796,6 +1808,9 @@ tbody tr:last-child td {
   }
   .chat-header {
     padding: 12px 14px;
+  }
+  #new-session-btn {
+    white-space: nowrap;
   }
   .quick-prompts {
     flex-wrap: nowrap;
